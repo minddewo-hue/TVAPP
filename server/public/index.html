@@ -1,0 +1,4009 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>小小放映室 · 服务端</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%23e8734a'/><path d='M20 26h24v14H20z' fill='%23fff7ea'/><path d='M20 26l8-7v7zm8 0l8-7v7zm8 0l8-7v7z' fill='%23f2c66d'/></svg>">
+  <style>
+    :root {
+      --ink: #0b1210;
+      --ink-soft: #101a16;
+      --card: rgba(18, 29, 24, 0.82);
+      --card-strong: rgba(15, 25, 21, 0.96);
+      --line: rgba(241, 232, 205, 0.14);
+      --line-strong: rgba(241, 232, 205, 0.26);
+      --cream: #f4edda;
+      --muted: #a7b7ac;
+      --faint: #718078;
+      --amber: #f2c66d;
+      --amber-deep: #c9963d;
+      --teal: #79c9b5;
+      --red: #e07a63;
+      --radius: 22px;
+      --serif: "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
+      --sans: "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--cream);
+      font-family: var(--sans);
+      background:
+        radial-gradient(900px 520px at 8% -12%, rgba(242, 198, 109, 0.16), transparent 62%),
+        radial-gradient(760px 520px at 102% 2%, rgba(121, 201, 181, 0.13), transparent 58%),
+        linear-gradient(135deg, #0b1210 0%, #0e1713 46%, #09100e 100%);
+      background-attachment: fixed;
+    }
+
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background-image:
+        linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px);
+      background-size: 52px 52px;
+      mask-image: linear-gradient(to bottom, #000 0%, transparent 72%);
+      z-index: 0;
+    }
+
+    body::after {
+      content: "";
+      position: fixed;
+      width: 420px;
+      height: 420px;
+      right: -160px;
+      top: 28%;
+      border-radius: 50%;
+      border: 1px solid rgba(242, 198, 109, 0.18);
+      box-shadow: 0 0 0 60px rgba(242, 198, 109, 0.025), 0 0 0 120px rgba(121, 201, 181, 0.02);
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    a.button { text-decoration: none; }
+    a { color: var(--amber); }
+
+    .shell {
+      position: relative;
+      z-index: 1;
+      width: min(1240px, calc(100% - 40px));
+      margin: 0 auto;
+      padding: 34px 0 60px;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      margin-bottom: 28px;
+      animation: rise 0.55s ease both;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 52px;
+      height: 52px;
+      flex: 0 0 52px;
+      border-radius: 16px;
+      color: #1a1a12;
+      font-family: var(--serif);
+      font-size: 26px;
+      font-weight: 700;
+      background:
+        linear-gradient(145deg, rgba(255, 255, 255, 0.35), transparent 42%),
+        linear-gradient(135deg, var(--amber), var(--amber-deep));
+      box-shadow: 0 12px 34px rgba(201, 150, 61, 0.24);
+    }
+
+    .eyebrow {
+      margin: 0 0 5px;
+      color: var(--teal);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.24em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: clamp(25px, 3vw, 34px);
+      font-weight: 600;
+      letter-spacing: 0.04em;
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 9px 14px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: var(--muted);
+      background: rgba(12, 20, 17, 0.7);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--faint);
+      box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.03);
+    }
+
+    .pill.online .dot { background: var(--teal); animation: pulse 2.4s ease-in-out infinite; }
+    .pill.offline .dot { background: var(--red); }
+
+    .button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 40px;
+      padding: 0 17px;
+      border: 1px solid transparent;
+      border-radius: 12px;
+      color: #1a1a12;
+      background: linear-gradient(135deg, var(--amber), #e0ae4e);
+      font-size: 13px;
+      font-weight: 700;
+      transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+    }
+
+    .button:hover { transform: translateY(-1px); box-shadow: 0 10px 24px rgba(201, 150, 61, 0.18); }
+    .button:active { transform: translateY(0); }
+    .button:disabled { opacity: 0.5; cursor: wait; transform: none; box-shadow: none; }
+
+    .button.ghost {
+      color: var(--cream);
+      border-color: var(--line-strong);
+      background: rgba(255, 255, 255, 0.035);
+    }
+
+    .button.ghost:hover { border-color: var(--amber); background: rgba(242, 198, 109, 0.08); }
+    .button.small { min-height: 32px; padding: 0 12px; border-radius: 9px; font-size: 12px; }
+    .button.danger { color: #ffd9cf; border-color: rgba(224, 122, 99, 0.4); background: rgba(224, 122, 99, 0.12); }
+    .button.danger:hover { background: rgba(224, 122, 99, 0.2); }
+
+    .layout {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .card {
+      position: relative;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background:
+        linear-gradient(155deg, rgba(255, 255, 255, 0.055), transparent 38%),
+        var(--card);
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.2);
+      backdrop-filter: blur(18px);
+      animation: rise 0.6s ease both;
+    }
+
+    .card::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      background: linear-gradient(120deg, rgba(255, 255, 255, 0.04), transparent 34%);
+    }
+
+    .card > * { position: relative; z-index: 1; }
+
+    .card.status { grid-column: span 12; animation-delay: 0.05s; }
+    .card.search { grid-column: span 7; animation-delay: 0.12s; }
+    .card.playlist { grid-column: span 5; animation-delay: 0.18s; }
+    .card.defaults { grid-column: span 12; animation-delay: 0.22s; }
+    .card.media { grid-column: span 12; animation-delay: 0.26s; }
+    .card.auto { grid-column: span 12; animation-delay: 0.3s; }
+    .card.filters { grid-column: span 12; animation-delay: 0.34s; }
+
+    .card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 18px;
+      padding: 24px 26px 0;
+    }
+
+    .card-head h2 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 21px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+    }
+
+    .card-head p {
+      margin: 7px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.7;
+    }
+
+    .card-body { padding: 22px 26px 26px; }
+
+    .status-grid {
+      display: grid;
+      grid-template-columns: 1.35fr repeat(4, minmax(120px, 1fr));
+      gap: 14px;
+      align-items: stretch;
+      padding: 24px 26px 26px;
+    }
+
+    .status-lead {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 150px;
+      padding: 20px 22px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background:
+        radial-gradient(300px 150px at 0% 0%, rgba(242, 198, 109, 0.12), transparent 70%),
+        rgba(255, 255, 255, 0.025);
+    }
+
+    .status-lead .label {
+      color: var(--teal);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.2em;
+    }
+
+    .status-lead strong {
+      margin: 9px 0 8px;
+      font-family: var(--serif);
+      font-size: clamp(24px, 2.6vw, 34px);
+      font-weight: 600;
+      line-height: 1.2;
+    }
+
+    .status-lead p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+
+    .status-actions { display: flex; gap: 9px; flex-wrap: wrap; margin-top: 18px; }
+
+    .card.now-playing {
+      grid-column: span 12;
+      display: flex;
+      align-items: center;
+      gap: 26px;
+      padding: 20px 26px;
+      animation-delay: 0.08s;
+    }
+
+    .card.smart {
+      grid-column: span 12;
+      animation-delay: 0.14s;
+    }
+
+    .smart-head { align-items: flex-start; }
+
+    .smart-head-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+
+    .smart-kicker {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 7px;
+      color: var(--teal);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.18em;
+    }
+
+    .smart-orb {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--amber);
+      box-shadow: 0 0 0 5px rgba(242, 198, 109, 0.1), 0 0 18px rgba(242, 198, 109, 0.45);
+    }
+
+    .smart-metrics {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      padding: 16px 26px 0;
+    }
+
+    .smart-metric {
+      min-width: 0;
+      padding: 14px 16px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.022);
+    }
+
+    .smart-metric span {
+      display: block;
+      color: var(--faint);
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+    }
+
+    .smart-metric strong {
+      display: block;
+      margin: 7px 0 3px;
+      font-family: var(--serif);
+      font-size: 20px;
+      font-weight: 600;
+    }
+
+    .smart-metric small {
+      display: block;
+      overflow: hidden;
+      color: var(--muted);
+      font-size: 10px;
+      line-height: 1.5;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .smart-metric.good strong { color: var(--teal); }
+    .smart-metric.warn strong { color: var(--red); }
+
+    .smart-tabs {
+      display: flex;
+      gap: 7px;
+      padding: 18px 26px 0;
+      border-bottom: 1px solid var(--line);
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .smart-tabs::-webkit-scrollbar { display: none; }
+
+    .smart-tab {
+      flex: 0 0 auto;
+      padding: 10px 15px;
+      border: 1px solid transparent;
+      border-bottom: 0;
+      border-radius: 11px 11px 0 0;
+      color: var(--faint);
+      background: transparent;
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .smart-tab:hover { color: var(--cream); background: rgba(255, 255, 255, 0.03); }
+
+    .smart-tab.active {
+      color: var(--amber);
+      border-color: var(--line);
+      background: rgba(242, 198, 109, 0.06);
+    }
+
+    .smart-tab em {
+      display: inline-grid;
+      place-items: center;
+      min-width: 18px;
+      height: 18px;
+      margin-left: 4px;
+      padding: 0 5px;
+      border-radius: 999px;
+      color: #1a1a12;
+      background: var(--amber);
+      font-size: 10px;
+      font-style: normal;
+    }
+
+    .smart-panels { padding: 20px 26px 26px; }
+
+    .smart-panel { display: none; }
+
+    .smart-panel.active {
+      display: block;
+      animation: fade 0.2s ease both;
+    }
+
+    .smart-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+      gap: 14px;
+    }
+
+    .smart-section {
+      min-width: 0;
+      padding: 18px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    .smart-section h3 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 17px;
+      font-weight: 600;
+    }
+
+    .smart-section > p {
+      margin: 6px 0 15px;
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.7;
+    }
+
+    .smart-form {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 11px 12px;
+    }
+
+    .smart-form > .span-2 { grid-column: span 2; }
+
+    .field {
+      display: flex;
+      min-width: 0;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .field label {
+      color: var(--faint);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+    }
+
+    .field .input,
+    .field select {
+      width: 100%;
+      min-height: 38px;
+      padding: 0 11px;
+      border: 1px solid var(--line-strong);
+      border-radius: 9px;
+      outline: none;
+      color: var(--cream);
+      background: rgba(6, 12, 10, 0.58);
+      font-size: 12px;
+    }
+
+    .field select {
+      appearance: none;
+      background-image:
+        linear-gradient(45deg, transparent 50%, var(--faint) 50%),
+        linear-gradient(135deg, var(--faint) 50%, transparent 50%);
+      background-position: calc(100% - 15px) 16px, calc(100% - 10px) 16px;
+      background-size: 5px 5px, 5px 5px;
+      background-repeat: no-repeat;
+    }
+
+    .field .input:focus,
+    .field select:focus {
+      border-color: var(--amber);
+      box-shadow: 0 0 0 3px rgba(242, 198, 109, 0.1);
+    }
+
+    .field small { color: var(--faint); font-size: 10px; line-height: 1.5; }
+
+    .smart-textarea {
+      min-height: 64px;
+      padding: 10px 12px;
+      line-height: 1.6;
+      resize: vertical;
+    }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    .switch-row strong { display: block; color: var(--cream); font-size: 12px; }
+
+    .switch-row small {
+      display: block;
+      margin-top: 2px;
+      color: var(--faint);
+      font-size: 10px;
+      line-height: 1.5;
+    }
+
+    .switch {
+      position: relative;
+      flex: 0 0 42px;
+      width: 42px;
+      height: 24px;
+    }
+
+    .switch input { position: absolute; opacity: 0; pointer-events: none; }
+
+    .switch i {
+      position: absolute;
+      inset: 0;
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      background: #101a16;
+      transition: background 0.18s ease, border-color 0.18s ease;
+    }
+
+    .switch i::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--muted);
+      transition: transform 0.18s ease, background 0.18s ease;
+    }
+
+    .switch input:checked + i {
+      border-color: var(--amber);
+      background: rgba(242, 198, 109, 0.16);
+    }
+
+    .switch input:checked + i::after {
+      transform: translateX(18px);
+      background: var(--amber);
+    }
+
+    .smart-note {
+      margin-top: 14px;
+      padding: 11px 13px;
+      border-left: 2px solid var(--amber-deep);
+      color: var(--muted);
+      background: rgba(242, 198, 109, 0.04);
+      font-size: 10px;
+      line-height: 1.7;
+    }
+
+    .level-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin: 16px 0 10px;
+    }
+
+    .level-head:first-of-type { margin-top: 0; }
+    .level-head strong { font-family: var(--serif); font-size: 14px; }
+    .level-head small { display: block; margin-top: 2px; color: var(--faint); font-size: 10px; }
+
+    .review-batch-actions {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .level-pill {
+      padding: 3px 8px;
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      color: var(--muted);
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      white-space: nowrap;
+    }
+
+    .level-pill.l1 { color: var(--teal); border-color: rgba(121, 201, 181, 0.35); }
+    .level-pill.l2 { color: var(--amber); border-color: rgba(242, 198, 109, 0.35); }
+    .level-pill.l3 { color: #e9a6d0; border-color: rgba(233, 166, 208, 0.35); }
+
+    .level-box {
+      padding-top: 12px;
+      border-top: 1px dashed var(--line);
+    }
+
+    .llm-test {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+
+    .llm-test-result { color: var(--faint); font-size: 10px; line-height: 1.5; }
+    .llm-test-result.ok { color: var(--teal); }
+    .llm-test-result.error { color: var(--red); }
+
+    .smart-actions {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
+      margin-top: 16px;
+    }
+
+    .smart-actions p { margin: 0; color: var(--faint); font-size: 10px; line-height: 1.6; }
+
+    .cache-metrics {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .cache-metrics .smart-metric { min-height: 96px; }
+
+    .review-list { display: grid; gap: 9px; }
+
+    .review-card {
+      display: grid;
+      grid-template-columns: 104px minmax(0, 1fr) auto;
+      gap: 12px;
+      align-items: center;
+      padding: 10px;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    .review-cover {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      overflow: hidden;
+      border-radius: 8px;
+      background: linear-gradient(145deg, #1a2822, #0c1512);
+    }
+
+    .review-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+    .review-title {
+      display: -webkit-box;
+      overflow: hidden;
+      color: var(--cream);
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1.5;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+    }
+
+    .review-meta { margin-top: 4px; color: var(--faint); font-size: 10px; }
+    .review-reason { margin-top: 5px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+
+    .review-actions {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .verdict-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 7px;
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      color: var(--muted);
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    .verdict-badge.allow {
+      color: var(--teal);
+      border-color: rgba(121, 201, 181, 0.35);
+      background: rgba(121, 201, 181, 0.06);
+    }
+
+    .verdict-badge.reject {
+      color: var(--red);
+      border-color: rgba(224, 122, 99, 0.35);
+      background: rgba(224, 122, 99, 0.06);
+    }
+
+    .verdict-badge.review {
+      color: var(--amber);
+      border-color: rgba(242, 198, 109, 0.35);
+      background: rgba(242, 198, 109, 0.06);
+    }
+
+    .result-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .queue-verdict { margin-top: 4px; }
+
+    .now-main { flex: 1 1 420px; min-width: 0; }
+
+    .now-kicker {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      margin-bottom: 6px;
+      color: var(--faint);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+    }
+
+    .now-kicker .live {
+      color: var(--teal);
+      letter-spacing: 0.08em;
+      text-transform: none;
+    }
+
+    .now-main strong {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--cream);
+      font-family: var(--serif);
+      font-size: 19px;
+      font-weight: 600;
+    }
+
+    .now-main small {
+      display: block;
+      margin-top: 5px;
+      color: var(--faint);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .now-controls,
+    .now-settings {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .now-settings label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--faint);
+      font-size: 10px;
+    }
+
+    .now-settings select {
+      min-height: 32px;
+      padding: 0 8px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      color: var(--cream);
+      background: #101a16;
+      font-size: 11px;
+    }
+
+    .metric {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 150px;
+      padding: 18px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.022);
+    }
+
+    .metric span { color: var(--faint); font-size: 10px; font-weight: 700; letter-spacing: 0.16em; }
+    .metric strong { margin: 10px 0 4px; font-family: var(--serif); font-size: 25px; font-weight: 600; }
+    .metric small { color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .metric.good strong { color: var(--teal); }
+    .metric.warn strong { color: var(--red); }
+
+    .card.devices { grid-column: span 12; animation-delay: 0.2s; }
+
+    .device-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+    }
+
+    .device-card {
+      padding: 14px 16px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    .device-card.online { border-color: rgba(121, 201, 181, 0.34); }
+
+    .device-name {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      overflow: hidden;
+      color: var(--cream);
+      font-size: 13px;
+      font-weight: 700;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .device-name .dot { flex: 0 0 auto; }
+    .device-card.online .device-name .dot { background: var(--teal); }
+
+    .device-meta {
+      margin-top: 5px;
+      color: var(--faint);
+      font-size: 10px;
+      line-height: 1.6;
+    }
+
+    .device-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 11px; }
+
+    .report-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.7fr);
+      gap: 14px;
+      margin-top: 18px;
+    }
+
+    .report-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .report-summary .metric { min-height: 118px; }
+
+    .week-chart {
+      display: flex;
+      align-items: stretch;
+      gap: 8px;
+      min-height: 118px;
+      padding: 14px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.022);
+    }
+
+    .week-day {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .week-bar {
+      width: 100%;
+      min-height: 3px;
+      border-radius: 5px 5px 2px 2px;
+      background: linear-gradient(180deg, var(--amber), var(--amber-deep));
+      opacity: 0.92;
+      transition: height 0.4s ease;
+    }
+
+    .week-day span { color: var(--faint); font-size: 9px; }
+
+    .recent-list {
+      grid-column: span 2;
+      display: grid;
+      gap: 8px;
+    }
+
+    .recent-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 9px 12px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    .recent-title {
+      overflow: hidden;
+      color: var(--cream);
+      font-size: 12px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .recent-time { flex: 0 0 auto; color: var(--faint); font-size: 10px; }
+
+    .goal-form {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-top: 18px;
+      padding-top: 18px;
+      border-top: 1px solid var(--line);
+    }
+
+    .goal-form label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .goal-form .input { width: 110px; }
+
+    .server-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px dashed var(--line);
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .server-line code {
+      overflow: hidden;
+      color: var(--cream);
+      font-family: "Cascadia Mono", "Consolas", monospace;
+      font-size: 11px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .copy {
+      flex: 0 0 auto;
+      padding: 5px 9px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      color: var(--muted);
+      background: transparent;
+      font-size: 11px;
+    }
+
+    .copy:hover { color: var(--amber); border-color: var(--amber); }
+
+    .search-form { display: flex; gap: 10px; }
+
+    .input {
+      width: 100%;
+      min-height: 46px;
+      padding: 0 16px;
+      border: 1px solid var(--line-strong);
+      border-radius: 12px;
+      outline: none;
+      color: var(--cream);
+      background: rgba(6, 12, 10, 0.58);
+      transition: border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+
+    .input::placeholder { color: var(--faint); }
+    .input:focus { border-color: var(--amber); box-shadow: 0 0 0 3px rgba(242, 198, 109, 0.1); }
+
+    .search-form .button { flex: 0 0 auto; min-height: 46px; }
+
+    .results {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      max-height: 560px;
+      margin-top: 18px;
+      overflow: auto;
+      padding-right: 4px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(242, 198, 109, 0.35) transparent;
+    }
+
+    .result {
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: rgba(7, 13, 11, 0.52);
+      transition: border-color 0.18s ease, transform 0.18s ease;
+    }
+
+    .result:hover { border-color: var(--line-strong); transform: translateY(-2px); }
+
+    .cover {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      overflow: hidden;
+      background:
+        radial-gradient(120px 80px at 30% 20%, rgba(242, 198, 109, 0.25), transparent 70%),
+        linear-gradient(145deg, #1a2822, #0c1512);
+    }
+
+    .cover img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      opacity: 0.92;
+    }
+
+    .cover .duration {
+      position: absolute;
+      right: 8px;
+      bottom: 8px;
+      padding: 3px 7px;
+      border-radius: 6px;
+      color: #fff;
+      background: rgba(0, 0, 0, 0.72);
+      font-size: 10px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .result-body { padding: 12px 13px 13px; }
+    .result-title {
+      display: -webkit-box;
+      min-height: 36px;
+      overflow: hidden;
+      color: var(--cream);
+      font-size: 12px;
+      line-height: 1.5;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+    }
+
+    .result-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 10px;
+      color: var(--faint);
+      font-size: 10px;
+    }
+
+    .empty {
+      display: grid;
+      place-items: center;
+      min-height: 150px;
+      padding: 20px;
+      border: 1px dashed var(--line);
+      border-radius: 14px;
+      color: var(--faint);
+      font-size: 12px;
+      text-align: center;
+      line-height: 1.8;
+    }
+
+    .playlist-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 560px;
+      margin-top: 18px;
+      overflow: auto;
+      padding-right: 4px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(121, 201, 181, 0.35) transparent;
+    }
+
+    .queue-item {
+      display: grid;
+      grid-template-columns: 26px 86px minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: center;
+      padding: 8px;
+      border: 1px solid transparent;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.025);
+      transition: border-color 0.18s ease, background 0.18s ease;
+    }
+
+    .queue-item:hover { border-color: var(--line); background: rgba(255, 255, 255, 0.04); }
+
+    .queue-index {
+      color: var(--faint);
+      font-family: var(--serif);
+      font-size: 14px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .queue-cover {
+      width: 86px;
+      height: 48px;
+      overflow: hidden;
+      border-radius: 8px;
+      background: linear-gradient(145deg, #1a2822, #0c1512);
+    }
+
+    .queue-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+    .cover-fallback {
+      display: grid;
+      place-items: center;
+      width: 100%;
+      height: 100%;
+      color: rgba(242, 198, 109, 0.55);
+      font-size: 16px;
+      line-height: 1;
+    }
+
+    .queue-title {
+      overflow: hidden;
+      color: var(--cream);
+      font-size: 12px;
+      line-height: 1.5;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .queue-meta {
+      margin-top: 4px;
+      overflow: hidden;
+      color: var(--faint);
+      font-size: 10px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .icon-button {
+      display: grid;
+      place-items: center;
+      width: 30px;
+      height: 30px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      color: var(--faint);
+      background: transparent;
+      font-size: 16px;
+      line-height: 1;
+    }
+
+    .icon-button:hover { color: #ffd9cf; border-color: rgba(224, 122, 99, 0.35); background: rgba(224, 122, 99, 0.1); }
+
+    .queue-actions { display: flex; gap: 4px; align-items: center; }
+
+    .play-button {
+      padding: 5px 9px;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      color: var(--muted);
+      background: transparent;
+      font-size: 10px;
+      white-space: nowrap;
+    }
+
+    .play-button:hover { color: var(--amber); border-color: rgba(242, 198, 109, 0.35); background: rgba(242, 198, 109, 0.08); }
+
+    .auto-table { display: flex; flex-direction: column; gap: 9px; }
+
+    .auto-row {
+      display: grid;
+      grid-template-columns: minmax(180px, 1.5fr) 120px 110px auto auto;
+      gap: 9px;
+      align-items: center;
+      padding: 10px;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    .auto-row .input { min-height: 38px; padding: 0 12px; border-radius: 9px; font-size: 12px; }
+
+    .auto-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-top: 14px;
+      flex-wrap: wrap;
+    }
+
+    .auto-foot p { margin: 0; color: var(--faint); font-size: 11px; line-height: 1.7; }
+    .auto-actions { display: flex; gap: 9px; flex-wrap: wrap; }
+
+    .default-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      min-height: 38px;
+      align-items: center;
+    }
+
+    .default-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      max-width: 100%;
+      padding: 7px 8px 7px 13px;
+      border: 1px solid rgba(242, 198, 109, 0.24);
+      border-radius: 999px;
+      background: rgba(242, 198, 109, 0.06);
+      color: var(--cream);
+      font-size: 12px;
+    }
+
+    .default-chip > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .default-chip-remove {
+      display: grid;
+      place-items: center;
+      width: 18px;
+      height: 18px;
+      border: 0;
+      border-radius: 50%;
+      color: var(--faint);
+      background: transparent;
+      font-size: 13px;
+      line-height: 1;
+    }
+
+    .default-chip-remove:hover { color: var(--red); background: rgba(224, 122, 99, 0.16); }
+
+    .default-empty { color: var(--faint); font-size: 11px; }
+
+    .default-input-row { display: flex; gap: 9px; margin-top: 14px; }
+    .default-input-row .input { min-height: 40px; padding: 0 14px; border-radius: 11px; font-size: 12px; }
+    .default-input-row .button { flex: 0 0 auto; }
+
+    .media-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .media-scan-note { color: var(--faint); font-size: 10px; white-space: nowrap; }
+    .media-scan-note.error { color: var(--red); }
+
+    .media-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+      gap: 16px;
+    }
+
+    .media-panel {
+      min-width: 0;
+      padding: 15px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: rgba(255, 255, 255, 0.018);
+    }
+
+    .media-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .media-folder {
+      min-width: 0;
+      overflow: hidden;
+      color: var(--muted);
+      font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      font-size: 10px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .media-switch { flex: 0 0 auto; padding: 7px 10px; border-radius: 999px; }
+    .media-switch strong { font-size: 11px; }
+    .media-switch small { font-size: 9px; }
+
+    .media-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      max-height: 310px;
+      overflow: auto;
+      padding-right: 3px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(121, 201, 181, 0.35) transparent;
+    }
+
+    .media-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: center;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    .media-title {
+      overflow: hidden;
+      color: var(--cream);
+      font-size: 11px;
+      line-height: 1.5;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .media-meta {
+      margin-top: 3px;
+      overflow: hidden;
+      color: var(--faint);
+      font-size: 9px;
+      line-height: 1.5;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .media-meta .media-badge { margin-right: 4px; }
+
+    .media-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 6px;
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      color: var(--muted);
+      font-size: 8px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      white-space: nowrap;
+    }
+
+    .media-badge.local,
+    .media-badge.ready {
+      color: var(--teal);
+      border-color: rgba(121, 201, 181, 0.35);
+      background: rgba(121, 201, 181, 0.06);
+    }
+
+    .media-badge.link,
+    .media-badge.downloading,
+    .media-badge.queued,
+    .media-badge.pending {
+      color: var(--amber);
+      border-color: rgba(242, 198, 109, 0.35);
+      background: rgba(242, 198, 109, 0.06);
+    }
+
+    .media-badge.error {
+      color: var(--red);
+      border-color: rgba(224, 122, 99, 0.4);
+      background: rgba(224, 122, 99, 0.08);
+    }
+
+    .media-badge.disabled { color: var(--faint); }
+
+    .media-actions { display: flex; align-items: center; gap: 4px; }
+
+    .media-progress {
+      height: 3px;
+      margin-top: 6px;
+      overflow: hidden;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .media-progress i {
+      display: block;
+      height: 100%;
+      background: var(--amber);
+      transition: width 0.3s ease;
+    }
+
+    .media-error {
+      margin-top: 6px;
+      color: var(--red);
+      font-size: 9px;
+      line-height: 1.5;
+      word-break: break-all;
+    }
+
+    .media-form {
+      display: grid;
+      grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) auto;
+      gap: 7px;
+      margin-bottom: 12px;
+    }
+
+    .media-form .input { min-height: 36px; padding: 0 10px; border-radius: 9px; font-size: 10px; }
+    .media-form .button { min-height: 36px; padding: 0 13px; border-radius: 9px; font-size: 11px; }
+
+    .media-empty {
+      padding: 18px 10px;
+      border: 1px dashed var(--line);
+      border-radius: 10px;
+      color: var(--faint);
+      font-size: 10px;
+      line-height: 1.7;
+      text-align: center;
+    }
+
+    .filter-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.5fr) 130px 130px;
+      gap: 10px;
+      align-items: end;
+    }
+
+    .filter-field label {
+      display: block;
+      margin-bottom: 6px;
+      color: var(--faint);
+      font-size: 11px;
+    }
+
+    .filter-field .input { min-height: 40px; border-radius: 10px; font-size: 12px; }
+
+    .filter-check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 12px;
+      color: var(--muted);
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .filter-check input { accent-color: var(--amber); }
+
+    .footer {
+      display: flex;
+      justify-content: space-between;
+      gap: 18px;
+      margin-top: 24px;
+      color: var(--faint);
+      font-size: 10px;
+      letter-spacing: 0.04em;
+    }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 26px;
+      z-index: 50;
+      max-width: min(520px, calc(100% - 32px));
+      padding: 12px 18px;
+      border: 1px solid var(--line-strong);
+      border-radius: 12px;
+      color: var(--cream);
+      background: rgba(12, 20, 17, 0.96);
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4);
+      font-size: 12px;
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, 12px);
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+    .toast.error { border-color: rgba(224, 122, 99, 0.55); }
+    .toast.ok { border-color: rgba(121, 201, 181, 0.55); }
+
+    .modal {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      display: none;
+      place-items: center;
+      padding: 20px;
+      background: rgba(3, 8, 6, 0.72);
+      backdrop-filter: blur(10px);
+    }
+
+    .modal.show { display: grid; animation: fade 0.2s ease both; }
+
+    .modal-card {
+      width: min(520px, 100%);
+      padding: 28px;
+      border: 1px solid var(--line-strong);
+      border-radius: 22px;
+      background:
+        radial-gradient(380px 200px at 100% 0%, rgba(242, 198, 109, 0.1), transparent 70%),
+        #101a16;
+      box-shadow: 0 30px 90px rgba(0, 0, 0, 0.55);
+      animation: rise 0.25s ease both;
+    }
+
+    .modal-card h3 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 25px;
+      font-weight: 600;
+    }
+
+    .modal-card p { color: var(--muted); font-size: 12px; line-height: 1.8; }
+
+    .steps { display: grid; gap: 10px; margin: 18px 0 22px; }
+    .step { display: flex; gap: 12px; align-items: flex-start; color: var(--muted); font-size: 12px; line-height: 1.7; }
+    .step b { display: grid; place-items: center; flex: 0 0 24px; width: 24px; height: 24px; border-radius: 50%; color: #1a1a12; background: var(--amber); font-size: 11px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+
+    .subtitle-input {
+      min-height: 220px;
+      padding: 14px 16px;
+      margin-top: 18px;
+      font-family: "Cascadia Mono", "Consolas", monospace;
+      font-size: 12px;
+      line-height: 1.7;
+      resize: vertical;
+    }
+
+    .subtitle-hint {
+      min-height: 18px;
+      margin: 10px 0 18px;
+      color: var(--faint);
+      font-size: 11px;
+      line-height: 1.7;
+    }
+
+    .spin {
+      width: 14px;
+      height: 14px;
+      border: 2px solid rgba(255, 255, 255, 0.25);
+      border-top-color: var(--amber);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+
+    @media (max-width: 980px) {
+      .status-grid { grid-template-columns: 1fr 1fr; }
+      .status-lead { grid-column: span 2; min-height: auto; }
+      .card.search, .card.playlist { grid-column: span 12; }
+      .card.now-playing { align-items: flex-start; flex-direction: column; }
+      .now-controls, .now-settings { justify-content: flex-start; }
+      .report-grid { grid-template-columns: 1fr; }
+      .recent-list { grid-column: span 1; }
+      .smart-grid { grid-template-columns: 1fr; }
+      .smart-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .media-grid { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 720px) {
+      .shell { width: min(100% - 24px, 1240px); padding-top: 20px; }
+      .topbar { align-items: flex-start; flex-direction: column; }
+      .top-actions { justify-content: flex-start; }
+      .status-grid { grid-template-columns: 1fr; padding: 18px; }
+      .status-lead { grid-column: span 1; }
+      .card-head { padding: 20px 18px 0; }
+      .card-body { padding: 18px; }
+      .smart-head { flex-direction: column; }
+      .smart-head-actions { justify-content: flex-start; }
+      .smart-metrics { grid-template-columns: 1fr; padding: 14px 18px 0; }
+      .smart-tabs { padding-left: 18px; padding-right: 18px; }
+      .smart-panels { padding: 16px 18px 20px; }
+      .smart-form { grid-template-columns: 1fr; }
+      .smart-form > .span-2 { grid-column: span 1; }
+      .review-card { grid-template-columns: 72px minmax(0, 1fr); }
+      .review-actions { grid-column: span 2; justify-content: flex-start; }
+      .cache-metrics { grid-template-columns: 1fr; }
+      .now-main strong {
+        display: -webkit-box;
+        white-space: normal;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+      }
+      .results { grid-template-columns: 1fr; }
+      .search-form { flex-direction: column; }
+      .search-form .button { width: 100%; }
+      .queue-item { grid-template-columns: 22px 70px minmax(0, 1fr) auto; }
+      .queue-cover { width: 70px; height: 40px; }
+      .report-summary { grid-template-columns: 1fr 1fr; }
+      .goal-form { align-items: flex-start; flex-direction: column; gap: 12px; }
+      .auto-row { grid-template-columns: 1fr 1fr; }
+      .auto-row .input:first-child { grid-column: span 2; }
+      .auto-row .button { width: 100%; }
+      .filter-grid { grid-template-columns: 1fr; }
+      .media-form { grid-template-columns: 1fr; }
+      .media-form .button { width: 100%; }
+      .footer { flex-direction: column; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">放</div>
+        <div>
+          <p class="eyebrow">Family TV · Server</p>
+          <h1>小小放映室</h1>
+        </div>
+      </div>
+      <div class="top-actions">
+        <div id="connection" class="pill"><span class="dot"></span><span id="connectionText">正在连接服务端</span></div>
+        <a class="button ghost" href="/remote">手机遥控</a>
+        <button id="loginBtn" class="button ghost" type="button">登录抖音</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="card status">
+        <div class="status-grid">
+          <div class="status-lead">
+            <div>
+              <div class="label">SERVICE / 01</div>
+              <strong id="serviceTitle">服务端待命</strong>
+              <p id="serviceSubtitle">电视端只负责播放，搜索、队列和自动添加都在这里完成。</p>
+            </div>
+            <div class="status-actions">
+              <button id="refreshBtn" class="button small ghost" type="button">刷新状态</button>
+              <button id="loginBtnInline" class="button small" type="button">打开抖音登录</button>
+            </div>
+          </div>
+          <div id="loginMetric" class="metric">
+            <span>抖音登录</span>
+            <strong>检测中</strong>
+            <small>服务端 Chrome 需要保持登录</small>
+          </div>
+          <div class="metric">
+            <span>播放队列</span>
+            <strong id="playlistCount">0</strong>
+            <small>电视实时同步播放状态</small>
+          </div>
+          <div class="metric">
+            <span>本地缓存</span>
+            <strong id="cacheSize">0 MB</strong>
+            <small>服务端代理下载的视频</small>
+          </div>
+          <div id="chromeMetric" class="metric">
+            <span>Chrome</span>
+            <strong>检测中</strong>
+            <small>用于搜索和解析播放地址</small>
+          </div>
+        </div>
+      </section>
+
+      <section class="card now-playing">
+        <div class="now-main">
+          <div class="now-kicker">
+            <span>正在播放</span>
+            <span id="nowState" class="live">等待电视连接</span>
+          </div>
+          <strong id="nowTitle">还没有播放内容</strong>
+          <small id="nowMeta">电视上线后会显示当前进度</small>
+        </div>
+        <div class="now-controls">
+          <button class="button small ghost" type="button" data-command="previous">上一个</button>
+          <button class="button small ghost" type="button" data-command="seek" data-value="-10000">-10 秒</button>
+          <button id="nowPlayButton" class="button small" type="button" data-command="toggle">播放/暂停</button>
+          <button class="button small ghost" type="button" data-command="seek" data-value="10000">+10 秒</button>
+          <button class="button small ghost" type="button" data-command="next">下一个</button>
+          <button class="button small ghost" type="button" data-command="volumeDown">音量 -</button>
+          <button class="button small ghost" type="button" data-command="volumeUp">音量 +</button>
+        </div>
+        <div class="now-settings">
+          <label>模式
+            <select id="adminMode">
+              <option value="0">顺序播放</option>
+              <option value="1">单条循环</option>
+              <option value="2">队列循环</option>
+            </select>
+          </label>
+          <label>睡眠
+            <select id="adminSleep">
+              <option value="0">关闭</option>
+              <option value="15">15 分钟</option>
+              <option value="30">30 分钟</option>
+              <option value="45">45 分钟</option>
+              <option value="60">60 分钟</option>
+              <option value="90">90 分钟</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section class="card smart">
+        <div class="card-head smart-head">
+          <div>
+            <div class="smart-kicker"><span class="smart-orb"></span>SMART CURATOR / L1 · L2 · L3</div>
+            <h2>智能推荐</h2>
+            <p>搜索结果先过规则，再由 LLM 判断是否适合当前孩子；播放中自动补充新内容，看过的会从当前电视的队列里移除。</p>
+          </div>
+          <div class="smart-head-actions">
+            <button id="smartRecommendBtn" class="button small" type="button">立即推荐</button>
+            <button id="smartSaveBtn" class="button small ghost" type="button">保存设置</button>
+          </div>
+        </div>
+
+        <div class="smart-metrics">
+          <div id="smartEngineMetric" class="smart-metric good">
+            <span>推荐引擎</span>
+            <strong id="smartEngineState">检测中</strong>
+            <small id="smartModeLabel">balanced</small>
+          </div>
+          <div class="smart-metric">
+            <span>今日 LLM</span>
+            <strong id="smartCallsToday">0 次</strong>
+            <small id="smartTokensToday">0 tokens</small>
+          </div>
+          <div id="smartPendingMetric" class="smart-metric">
+            <span>待人工审核</span>
+            <strong id="smartPending">0</strong>
+            <small>拿不准的内容不会自动播放</small>
+          </div>
+          <div class="smart-metric">
+            <span>视频缓存</span>
+            <strong id="smartCacheUsage">0 MB</strong>
+            <small id="smartLastRecommend">尚未推荐</small>
+          </div>
+        </div>
+
+        <div class="smart-tabs" role="tablist" aria-label="智能推荐设置">
+          <button class="smart-tab active" type="button" role="tab" aria-selected="true" data-smart-tab="policy">策略与画像</button>
+          <button class="smart-tab" type="button" role="tab" aria-selected="false" data-smart-tab="llm">LLM 分级</button>
+          <button class="smart-tab" type="button" role="tab" aria-selected="false" data-smart-tab="review">待审 <em id="smartReviewCount">0</em></button>
+          <button class="smart-tab" type="button" role="tab" aria-selected="false" data-smart-tab="cache">视频缓存</button>
+        </div>
+
+        <div class="smart-panels">
+          <div class="smart-panel active" data-smart-panel="policy">
+            <div class="smart-grid">
+              <div class="smart-section">
+                <h3>推荐策略</h3>
+                <p>控制审核严格度、补位时机和重复播放冷却。数值保存后立即生效。</p>
+                <div class="smart-form">
+                  <div class="switch-row span-2">
+                    <div><strong>启用智能审核</strong><small>关闭后仅保留原有搜索和队列逻辑</small></div>
+                    <label class="switch"><input id="smartEnabled" type="checkbox" checked><i></i></label>
+                  </div>
+                  <div class="switch-row span-2">
+                    <div><strong>自动推荐下一条</strong><small>播放到中段或队列不足时自动搜索并补充</small></div>
+                    <label class="switch"><input id="smartAutoRecommend" type="checkbox" checked><i></i></label>
+                  </div>
+                  <div class="field">
+                    <label for="smartMode">审核模式</label>
+                    <select id="smartMode">
+                      <option value="strict">严格</option>
+                      <option value="balanced">均衡</option>
+                      <option value="relaxed">宽松</option>
+                    </select>
+                    <small>严格模式在模型不可用时转人工审核</small>
+                  </div>
+                  <div class="field">
+                    <label for="smartMinConfidence">最低置信度</label>
+                    <input id="smartMinConfidence" class="input" type="number" min="0.5" max="1" step="0.05" value="0.8">
+                    <small>低于阈值不会自动播放</small>
+                  </div>
+                  <div class="field">
+                    <label for="smartMidway">中段触发点（%）</label>
+                    <input id="smartMidway" class="input" type="number" min="10" max="95" step="1" value="55">
+                  </div>
+                  <div class="field">
+                    <label for="smartLowWatermark">低水位</label>
+                    <input id="smartLowWatermark" class="input" type="number" min="1" max="30" step="1" value="5">
+                    <small>可见内容少于该值时补位</small>
+                  </div>
+                  <div class="field">
+                    <label for="smartRefill">每次补充条数</label>
+                    <input id="smartRefill" class="input" type="number" min="1" max="5" step="1" value="2">
+                  </div>
+                  <div class="field">
+                    <label for="smartMaxCandidates">候选上限</label>
+                    <input id="smartMaxCandidates" class="input" type="number" min="5" max="50" step="1" value="20">
+                  </div>
+                  <div class="field">
+                    <label for="smartCooldown">跳过冷却（天）</label>
+                    <input id="smartCooldown" class="input" type="number" min="1" max="365" step="1" value="30">
+                  </div>
+                  <div class="field">
+                    <label for="smartReplay">完播冷却（天）</label>
+                    <input id="smartReplay" class="input" type="number" min="1" max="365" step="1" value="90">
+                  </div>
+                  <div class="field span-2">
+                    <label for="smartBlockedKeywords">智能拦截词（逗号分隔）</label>
+                    <textarea id="smartBlockedKeywords" class="input smart-textarea" spellcheck="false">广告,直播,带货,报班,提分,家长课堂,恐怖,惊悚,暴力,色情,成人</textarea>
+                  </div>
+                  <div class="field span-2">
+                    <label for="smartBlockedAuthors">拉黑作者（逗号分隔）</label>
+                    <textarea id="smartBlockedAuthors" class="input smart-textarea" spellcheck="false" placeholder="例如：某某育儿，某直播账号"></textarea>
+                  </div>
+                </div>
+              </div>
+
+              <div class="smart-section">
+                <h3>孩子画像</h3>
+                <p>年龄和兴趣会进入 LLM 提示词；画像改变后，新的审核结果会重新生成。</p>
+                <div class="smart-form">
+                  <div class="field span-2">
+                    <label for="smartProfileName">画像名称</label>
+                    <input id="smartProfileName" class="input" type="text" value="三年级英语">
+                  </div>
+                  <div class="field">
+                    <label for="smartProfileGrade">年级</label>
+                    <input id="smartProfileGrade" class="input" type="text" value="三年级">
+                  </div>
+                  <div class="field">
+                    <label for="smartProfileMaxDaily">每日时长（分钟）</label>
+                    <input id="smartProfileMaxDaily" class="input" type="number" min="0" max="600" step="1" value="30">
+                  </div>
+                  <div class="field">
+                    <label for="smartProfileAgeMin">最小年龄</label>
+                    <input id="smartProfileAgeMin" class="input" type="number" min="0" max="18" step="1" value="8">
+                  </div>
+                  <div class="field">
+                    <label for="smartProfileAgeMax">最大年龄</label>
+                    <input id="smartProfileAgeMax" class="input" type="number" min="0" max="18" step="1" value="9">
+                  </div>
+                  <div class="field span-2">
+                    <label for="smartProfileInterests">兴趣（逗号分隔）</label>
+                    <textarea id="smartProfileInterests" class="input smart-textarea" spellcheck="false">英语动画,自然拼读,英语绘本,英语跟读,动物科普</textarea>
+                  </div>
+                  <div class="field span-2">
+                    <label for="smartProfileAvoid">规避主题（逗号分隔）</label>
+                    <textarea id="smartProfileAvoid" class="input smart-textarea" spellcheck="false">家长讲课,报班广告,应试提分,恐怖,暴力</textarea>
+                  </div>
+                </div>
+                <div class="smart-note">每台电视默认共用这个画像。后续可在遥控页切换画像，或为不同电视绑定不同画像。</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="smart-panel" data-smart-panel="llm">
+            <div class="smart-grid">
+              <div class="smart-section">
+                <h3>调用策略</h3>
+                <p>L1 规则永远先执行；L2 负责批量分类，L3 负责歧义复核和搜索词生成。</p>
+                <div class="smart-form">
+                  <div class="switch-row span-2">
+                    <div><strong>L1 规则引擎</strong><small>关键词、时长、作者、已看冷却，始终开启，零成本</small></div>
+                    <span class="level-pill l1">L1</span>
+                  </div>
+                  <div class="field">
+                    <label for="smartPipelineSearch">搜索结果过滤</label>
+                    <select id="smartPipelineSearch">
+                      <option value="fast">L2 快速模型</option>
+                      <option value="strong">L3 强模型</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="smartPipelineRecommend">推荐结果过滤</label>
+                    <select id="smartPipelineRecommend">
+                      <option value="fast">L2 快速模型</option>
+                      <option value="strong">L3 强模型</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="smartPipelineQuery">搜索词生成</label>
+                    <select id="smartPipelineQuery">
+                      <option value="fast">L2 快速模型</option>
+                      <option value="strong">L3 强模型</option>
+                    </select>
+                  </div>
+                  <div class="switch-row span-2">
+                    <div><strong>L3 复核不确定内容</strong><small>L2 判为待审时，再交给 L3 判断一次</small></div>
+                    <label class="switch"><input id="smartEscalate" type="checkbox"><i></i></label>
+                  </div>
+                </div>
+                <div class="smart-note">如果只想省成本，可以把三个环节都设为 L2；L3 只在需要更高准确率时启用。</div>
+              </div>
+
+              <div class="smart-section">
+                <h3>预算与缓存</h3>
+                <p>按天限制调用量，避免异常循环消耗额度。</p>
+                <div class="smart-form">
+                  <div class="field">
+                    <label for="smartFastCalls">L2 每日次数</label>
+                    <input id="smartFastCalls" class="input" type="number" min="1" max="100000" step="1" value="300">
+                  </div>
+                  <div class="field">
+                    <label for="smartStrongCalls">L3 每日次数</label>
+                    <input id="smartStrongCalls" class="input" type="number" min="1" max="100000" step="1" value="60">
+                  </div>
+                  <div class="field">
+                    <label for="smartFastTokens">L2 Token 上限</label>
+                    <input id="smartFastTokens" class="input" type="number" min="1000" max="100000000" step="1000" value="500000">
+                  </div>
+                  <div class="field">
+                    <label for="smartStrongTokens">L3 Token 上限</label>
+                    <input id="smartStrongTokens" class="input" type="number" min="1000" max="100000000" step="1000" value="200000">
+                  </div>
+                  <div class="field span-2">
+                    <label for="smartVerdictTtl">判定缓存（小时）</label>
+                    <input id="smartVerdictTtl" class="input" type="number" min="1" max="720" step="1" value="168">
+                    <small>相同标题、作者、画像不会重复调用模型</small>
+                  </div>
+                </div>
+              </div>
+
+              <div class="smart-section">
+                <div class="level-head">
+                  <div><strong>L2 快速模型</strong><small>批量分类 / 年龄判断 / 安全初筛</small></div>
+                  <span class="level-pill l2">L2</span>
+                </div>
+                <div class="level-box">
+                  <div class="smart-form">
+                    <div class="field span-2">
+                      <label for="smartFastBaseUrl">接口地址</label>
+                      <input id="smartFastBaseUrl" class="input" type="url" placeholder="https://model.rhzy.ai/v1">
+                    </div>
+                    <div class="field">
+                      <label for="smartFastModel">模型名称</label>
+                      <input id="smartFastModel" class="input" type="text" placeholder="glm-5.3-flash">
+                    </div>
+                    <div class="field">
+                      <label for="smartFastMaxConcurrent">最大并发</label>
+                      <input id="smartFastMaxConcurrent" class="input" type="number" min="1" max="8" step="1" value="2">
+                    </div>
+                    <div class="field span-2">
+                      <label for="smartFastApiKey">API Key</label>
+                      <input id="smartFastApiKey" class="input" type="password" autocomplete="off" placeholder="留空保持原密钥">
+                    </div>
+                    <div class="field">
+                      <label for="smartFastThinking">思考模式</label>
+                      <select id="smartFastThinking">
+                        <option value="disabled">关闭</option>
+                        <option value="enabled">开启</option>
+                        <option value="default">跟随服务</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="smartFastTimeout">超时（毫秒）</label>
+                      <input id="smartFastTimeout" class="input" type="number" min="3000" max="120000" step="500" value="20000">
+                    </div>
+                    <div class="field">
+                      <label for="smartFastMaxTokens">最大 Tokens</label>
+                      <input id="smartFastMaxTokens" class="input" type="number" min="50" max="8000" step="50" value="1600">
+                    </div>
+                    <div class="field">
+                      <label for="smartFastTemperature">温度</label>
+                      <input id="smartFastTemperature" class="input" type="number" min="0" max="2" step="0.05" value="0.1">
+                    </div>
+                  </div>
+                  <div class="llm-test">
+                    <button id="smartTestFast" class="button small ghost" type="button">测试 L2</button>
+                    <span id="smartFastTestResult" class="llm-test-result">测试使用已保存配置</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="smart-section">
+                <div class="level-head">
+                  <div><strong>L3 强模型</strong><small>歧义复核 / 搜索词生成 / 理由生成</small></div>
+                  <span class="level-pill l3">L3</span>
+                </div>
+                <div class="level-box">
+                  <div class="smart-form">
+                    <div class="field span-2">
+                      <label for="smartStrongBaseUrl">接口地址</label>
+                      <input id="smartStrongBaseUrl" class="input" type="url" placeholder="https://model.rhzy.ai/v1">
+                    </div>
+                    <div class="field">
+                      <label for="smartStrongModel">模型名称</label>
+                      <input id="smartStrongModel" class="input" type="text" placeholder="glm-5.3-flash">
+                    </div>
+                    <div class="field">
+                      <label for="smartStrongMaxConcurrent">最大并发</label>
+                      <input id="smartStrongMaxConcurrent" class="input" type="number" min="1" max="8" step="1" value="1">
+                    </div>
+                    <div class="field span-2">
+                      <label for="smartStrongApiKey">API Key</label>
+                      <input id="smartStrongApiKey" class="input" type="password" autocomplete="off" placeholder="留空保持原密钥">
+                    </div>
+                    <div class="field">
+                      <label for="smartStrongThinking">思考模式</label>
+                      <select id="smartStrongThinking">
+                        <option value="disabled">关闭</option>
+                        <option value="enabled">开启</option>
+                        <option value="default">跟随服务</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="smartStrongTimeout">超时（毫秒）</label>
+                      <input id="smartStrongTimeout" class="input" type="number" min="3000" max="120000" step="500" value="30000">
+                    </div>
+                    <div class="field">
+                      <label for="smartStrongMaxTokens">最大 Tokens</label>
+                      <input id="smartStrongMaxTokens" class="input" type="number" min="50" max="8000" step="50" value="2200">
+                    </div>
+                    <div class="field">
+                      <label for="smartStrongTemperature">温度</label>
+                      <input id="smartStrongTemperature" class="input" type="number" min="0" max="2" step="0.05" value="0.2">
+                    </div>
+                  </div>
+                  <div class="llm-test">
+                    <button id="smartTestStrong" class="button small ghost" type="button">测试 L3</button>
+                    <span id="smartStrongTestResult" class="llm-test-result">测试使用已保存配置</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="smart-panel" data-smart-panel="review">
+            <div class="smart-section">
+              <div class="level-head">
+                <div><strong>待家长确认</strong><small>模型拿不准的内容不会自动播放，通过后才会进入队列</small></div>
+                <div class="review-batch-actions">
+                  <button id="smartApproveSuggested" class="button small" type="button">通过建议项 (0)</button>
+                  <button id="smartRecheckPage" class="button small ghost" type="button">重新审核本页</button>
+                  <button id="smartRejectPage" class="button small danger" type="button">拒绝本页</button>
+                  <button id="smartRefreshReviews" class="button small ghost" type="button">刷新</button>
+                </div>
+              </div>
+              <div id="smartReviewList" class="review-list"><div class="empty">正在读取待审内容…</div></div>
+            </div>
+          </div>
+
+          <div class="smart-panel" data-smart-panel="cache">
+            <div class="smart-grid">
+              <div class="smart-section">
+                <h3>服务端视频缓存</h3>
+                <p>电视播放时由服务端代理下载，重复播放不用再次联网。超过保留期或容量上限会自动清理。</p>
+                <div class="cache-metrics">
+                  <div class="smart-metric">
+                    <span>当前占用</span>
+                    <strong id="smartCacheBytes">0 MB</strong>
+                    <small id="smartCacheEntries">0 个文件</small>
+                  </div>
+                  <div class="smart-metric">
+                    <span>最早文件</span>
+                    <strong id="smartCacheOldest">暂无</strong>
+                    <small>超过保留天数自动清理</small>
+                  </div>
+                  <div class="smart-metric">
+                    <span>缓存命中</span>
+                    <strong id="smartCacheHit">0%</strong>
+                    <small>按审核判定缓存统计</small>
+                  </div>
+                  <div class="smart-metric">
+                    <span>上次清理</span>
+                    <strong id="smartCacheLast">尚未运行</strong>
+                    <small id="smartCacheDeleted">删除 0 个文件</small>
+                  </div>
+                </div>
+              </div>
+              <div class="smart-section">
+                <h3>清理策略</h3>
+                <p>默认保留 7 天，和电视端本地缓存策略保持一致。</p>
+                <div class="smart-form">
+                  <div class="field">
+                    <label for="smartCacheTtl">保留天数</label>
+                    <input id="smartCacheTtl" class="input" type="number" min="1" max="90" step="1" value="7">
+                  </div>
+                  <div class="field">
+                    <label for="smartCacheMaxGb">容量上限（GB）</label>
+                    <input id="smartCacheMaxGb" class="input" type="number" min="1" max="1024" step="1" value="20">
+                  </div>
+                  <div class="field span-2">
+                    <label for="smartCacheInterval">清理间隔（小时）</label>
+                    <input id="smartCacheInterval" class="input" type="number" min="1" max="168" step="1" value="6">
+                  </div>
+                </div>
+                <div class="smart-actions">
+                  <button id="smartCleanCache" class="button small danger" type="button">立即清理</button>
+                  <span id="smartCacheResult" class="llm-test-result">默认只保留 7 天</span>
+                </div>
+                <div class="smart-note">电视端本地缓存仍由 App 自己按 7 天清理；这里管理服务端代理缓存。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card devices">
+        <div class="card-head">
+          <div>
+            <h2>设备与观看</h2>
+            <p>查看每台电视的在线状态、观看时长和每日目标。选择一台电视后，下方报告会切换到对应设备。</p>
+          </div>
+          <a id="remoteLink" class="button small ghost" href="/remote">打开遥控</a>
+        </div>
+        <div class="card-body">
+          <div id="deviceList" class="device-grid"><div class="empty">还没有电视上线。<br>打开电视客户端后会自动出现在这里。</div></div>
+          <div class="report-grid">
+            <div class="report-summary">
+              <div class="metric">
+                <span>今日观看</span>
+                <strong id="reportToday">0 分钟</strong>
+                <small id="reportGoal">目标 30 分钟</small>
+              </div>
+              <div class="metric">
+                <span>累计观看</span>
+                <strong id="reportTotal">0 分钟</strong>
+                <small>服务端记录的观看时长</small>
+              </div>
+            </div>
+            <div id="weekChart" class="week-chart"></div>
+            <div id="recentItems" class="recent-list"><div class="empty">还没有观看记录。</div></div>
+          </div>
+          <div class="goal-form">
+            <label for="goalMinutes">每日目标
+              <input id="goalMinutes" class="input" type="number" min="0" max="600" step="1" value="30">
+              分钟
+            </label>
+            <label class="filter-check">
+              <input id="goalPause" type="checkbox">
+              达成后自动暂停
+            </label>
+            <button id="saveGoalBtn" class="button small" type="button">保存目标</button>
+            <span id="reportDeviceName" class="device-meta"></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="card search">
+        <div class="card-head">
+          <div>
+            <h2>搜索抖音</h2>
+            <p>输入关键词，由服务端浏览器搜索。添加后电视会自动同步并播放。</p>
+          </div>
+        </div>
+        <div class="card-body">
+          <form id="searchForm" class="search-form">
+            <input id="keyword" class="input" type="search" placeholder="例如：三年级英语动画" autocomplete="off">
+            <button class="button" type="submit" id="searchBtn">搜索</button>
+          </form>
+          <div id="results" class="results"><div class="empty">搜索结果会显示在这里。<br>可以先搜一个关键词试试。</div></div>
+        </div>
+      </section>
+
+      <section class="card playlist">
+        <div class="card-head">
+          <div>
+            <h2>播放队列</h2>
+            <p>按顺序播放。服务端自动搜索的新视频会追加到这里。</p>
+          </div>
+          <button id="clearBtn" class="button small danger" type="button">清空</button>
+        </div>
+        <div class="card-body">
+          <div id="playlist" class="playlist-list"><div class="empty">队列还是空的。<br>搜索后点“加入队列”。</div></div>
+        </div>
+      </section>
+
+      <section class="card defaults">
+        <div class="card-head">
+          <div>
+            <h2>默认搜索</h2>
+            <p>电视端搜索面板会优先展示这些关键词，点一下即可搜索并加入队列。</p>
+          </div>
+          <button id="saveDefaultsBtn" class="button small" type="button">保存默认词</button>
+        </div>
+        <div class="card-body">
+          <div id="defaultChips" class="default-chips"><span class="default-empty">正在读取默认关键词…</span></div>
+          <form id="defaultForm" class="default-input-row">
+            <input id="defaultInput" class="input" type="text" placeholder="输入关键词，回车添加" autocomplete="off" maxlength="40">
+            <button class="button small ghost" type="submit">添加</button>
+          </form>
+        </div>
+      </section>
+
+      <section class="card media">
+        <div class="card-head">
+          <div>
+            <h2>媒体库</h2>
+            <p>把原始视频放进服务端媒体文件夹，或添加视频直链。服务端会自动加入播放队列，电视端可直接播放。</p>
+          </div>
+          <div class="media-head-actions">
+            <span id="mediaScanState" class="media-scan-note">尚未扫描</span>
+            <button id="scanMediaBtn" class="button small ghost" type="button">立即扫描</button>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="media-grid">
+            <div class="media-panel">
+              <div class="media-toolbar">
+                <div id="mediaFolder" class="media-folder">媒体文件夹：读取中…</div>
+                <label class="switch-row media-switch">
+                  <span><strong>自动同步</strong><small>每 15 秒扫描</small></span>
+                  <span class="switch"><input id="mediaAutoSync" type="checkbox"><i></i></span>
+                </label>
+              </div>
+              <div id="localMedia" class="media-list"><div class="media-empty">正在读取本地媒体…</div></div>
+            </div>
+            <div class="media-panel">
+              <form id="linkForm" class="media-form">
+                <input id="linkUrl" class="input" type="url" placeholder="视频直链 https://…" autocomplete="off">
+                <input id="linkTitle" class="input" type="text" placeholder="标题（可选）" autocomplete="off">
+                <button class="button small" type="submit">添加</button>
+              </form>
+              <div id="linkMedia" class="media-list"><div class="media-empty">还没有添加视频直链。</div></div>
+            </div>
+          </div>
+          <p id="mediaScanError" class="media-error" hidden></p>
+        </div>
+      </section>
+
+      <section class="card auto">
+        <div class="card-head">
+          <div>
+            <h2>自动搜索</h2>
+            <p>服务端按计划搜索关键词，把没看过的新视频自动加入播放队列。</p>
+          </div>
+          <button id="addAutoBtn" class="button small ghost" type="button">添加关键词</button>
+        </div>
+        <div class="card-body">
+          <div id="autoRows" class="auto-table"></div>
+          <div class="auto-foot">
+            <p id="autoHint">保存后立即生效。自动搜索失败不会影响已有队列。</p>
+            <div class="auto-actions">
+              <button id="saveAutoBtn" class="button" type="button">保存计划</button>
+              <button id="runAllBtn" class="button ghost" type="button">立即执行全部</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card filters">
+        <div class="card-head">
+          <div>
+            <h2>内容过滤</h2>
+            <p>同时作用于搜索结果和自动搜索。时长单位为分钟，最长时长填 0 表示不限。</p>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="filter-grid">
+            <div class="filter-field">
+              <label for="filterKeywords">标题黑名单（逗号分隔）</label>
+              <input id="filterKeywords" class="input" type="text" placeholder="例如：广告,直播,游戏">
+            </div>
+            <div class="filter-field">
+              <label for="filterMin">最短时长（分钟）</label>
+              <input id="filterMin" class="input" type="number" min="0" max="1440" step="0.5" value="0">
+            </div>
+            <div class="filter-field">
+              <label for="filterMax">最长时长（分钟）</label>
+              <input id="filterMax" class="input" type="number" min="0" max="1440" step="0.5" value="0">
+            </div>
+          </div>
+          <label class="filter-check">
+            <input id="filterSkipViewed" type="checkbox">
+            自动搜索跳过已看过的视频（观看超过 30 秒或一半）
+          </label>
+          <div class="auto-foot">
+            <p id="filterHint">保存后立即生效，不影响队列中已有的视频。</p>
+            <div class="auto-actions">
+              <button id="saveFilterBtn" class="button" type="button">保存过滤规则</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>小小放映室 · 服务端控制台</span>
+      <span><span id="tvStatus">电视未连接</span> · <span id="serverUrl">http://192.168.2.53:8787</span></span>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <div id="loginModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+    <div class="modal-card">
+      <h3 id="loginTitle">登录抖音</h3>
+      <p>搜索和解析播放地址需要服务端浏览器保持抖音登录。登录一次即可，Cookie 会保存在服务端 Chrome 配置中。</p>
+      <div class="steps">
+        <div class="step"><b>1</b><span>点击“打开登录窗口”，服务端 Chrome 会进入抖音首页并弹出登录框。</span></div>
+        <div class="step"><b>2</b><span>用抖音 App 扫码。若窗口没有弹出，请在 Chrome 里手动点击“登录”。</span></div>
+        <div class="step"><b>3</b><span>登录成功后状态会自动变为“已登录”，不需要刷新页面。</span></div>
+      </div>
+      <div class="modal-actions">
+        <button id="closeLoginBtn" class="button ghost" type="button">关闭</button>
+        <button id="openLoginBtn" class="button" type="button"><span id="loginSpin" class="spin" hidden></span>打开登录窗口</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="subtitleModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="subtitleTitle">
+    <div class="modal-card">
+      <h3 id="subtitleTitle">编辑字幕</h3>
+      <input id="subtitleId" type="hidden">
+      <p>支持 SRT 格式。保存后电视播放该视频时会显示字幕；清空内容并保存会删除字幕。</p>
+      <textarea id="subtitleText" class="input subtitle-input" spellcheck="false"
+        placeholder="1&#10;00:00:00,000 --> 00:00:05,000&#10;在这里输入字幕内容"></textarea>
+      <div id="subtitleHint" class="subtitle-hint">正在读取字幕…</div>
+      <div class="modal-actions">
+        <button id="closeSubtitleBtn" class="button ghost" type="button">取消</button>
+        <button id="saveSubtitleBtn" class="button" type="button"><span id="subtitleSpin" class="spin" hidden></span>保存字幕</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    "use strict";
+
+    const state = {
+      status: null,
+      playlist: [],
+      media: null,
+      defaultKeywords: [],
+      results: [],
+      autoSearch: [],
+      devices: [],
+      report: null,
+      deviceId: "",
+      filters: { excludeKeywords: [], minDuration: 0, maxDuration: 0, skipViewed: false },
+      smartConfig: null,
+      smartStatus: null,
+      smartReviews: [],
+      smartBusy: false,
+      busy: false,
+      loginTimer: null,
+      toastTimer: null
+    };
+
+    const $ = selector => document.querySelector(selector);
+
+    function escapeHtml(value) {
+      return String(value == null ? "" : value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function formatBytes(bytes) {
+      const value = Number(bytes) || 0;
+      if (value < 1024 * 1024) return (value / 1024).toFixed(0) + " KB";
+      if (value < 1024 * 1024 * 1024) return (value / 1024 / 1024).toFixed(1) + " MB";
+      return (value / 1024 / 1024 / 1024).toFixed(2) + " GB";
+    }
+
+    function formatDuration(seconds) {
+      const value = Math.max(0, Math.round(Number(seconds) || 0));
+      const minutes = Math.floor(value / 60);
+      const rest = value % 60;
+      return minutes + ":" + String(rest).padStart(2, "0");
+    }
+
+    function formatClock(millis) {
+      const value = Math.max(0, Math.round((Number(millis) || 0) / 1000));
+      const hours = Math.floor(value / 3600);
+      const minutes = Math.floor((value % 3600) / 60);
+      const rest = value % 60;
+      return hours > 0
+        ? hours + ":" + String(minutes).padStart(2, "0") + ":" + String(rest).padStart(2, "0")
+        : minutes + ":" + String(rest).padStart(2, "0");
+    }
+
+    function formatTime(timestamp) {
+      const value = Number(timestamp) || 0;
+      if (!value) return "尚未运行";
+      try {
+        return new Intl.DateTimeFormat("zh-CN", {
+          month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit"
+        }).format(new Date(value));
+      } catch {
+        return new Date(value).toLocaleString();
+      }
+    }
+
+    function splitSmartList(value) {
+      return String(value == null ? "" : value)
+        .split(/[,，、\n]/)
+        .map(entry => entry.trim())
+        .filter(Boolean)
+        .slice(0, 50);
+    }
+
+    function clampSmartNumber(value, min, max, fallback) {
+      const number = Number(value);
+      if (!Number.isFinite(number)) return fallback;
+      return Math.min(max, Math.max(min, number));
+    }
+
+    function formatPercent(value) {
+      const number = Number(value) || 0;
+      return (number * 100).toFixed(number * 100 >= 10 ? 0 : 1) + "%";
+    }
+
+    function verdictBadgeHtml(verdict) {
+      if (!verdict) return "";
+      const decision = ["allow", "reject", "review"].includes(verdict.decision)
+        ? verdict.decision : "review";
+      const labels = { allow: "允许", reject: "拦截", review: "待审" };
+      const source = String(verdict.source || "").toUpperCase();
+      return '<span class="verdict-badge ' + decision + '" title="' +
+        escapeHtml(verdict.reason || "") + '">' + labels[decision] +
+        (source ? " · " + escapeHtml(source) : "") + "</span>";
+    }
+
+    function toast(message, type = "") {
+      const node = $("#toast");
+      node.textContent = message;
+      node.className = "toast show " + type;
+      clearTimeout(state.toastTimer);
+      state.toastTimer = setTimeout(() => {
+        node.className = "toast " + type;
+      }, 3600);
+    }
+
+    async function api(path, options = {}) {
+      const response = await fetch(path, {
+        headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+        ...options
+      });
+      let body = null;
+      try {
+        body = await response.json();
+      } catch {
+        body = null;
+      }
+      if (!response.ok) {
+        const error = new Error((body && body.message) || ("请求失败 HTTP " + response.status));
+        error.code = body && body.error;
+        error.status = response.status;
+        throw error;
+      }
+      return body || {};
+    }
+
+    function setConnection(online, text) {
+      const pill = $("#connection");
+      pill.className = "pill " + (online ? "online" : "offline");
+      $("#connectionText").textContent = text;
+    }
+
+    function ensureDeviceSelection() {
+      if (!state.devices.length) {
+        state.deviceId = "";
+        return;
+      }
+      if (state.devices.some(device => device.id === state.deviceId)) return;
+      const online = state.devices.find(device => device.online) || state.devices[0];
+      state.deviceId = online.id;
+    }
+
+    function renderDevices() {
+      const node = $("#deviceList");
+      if (!state.devices.length) {
+        node.innerHTML = '<div class="empty">还没有电视上线。<br>打开电视客户端后会自动出现在这里。</div>';
+        $("#remoteLink").href = "/remote";
+        return;
+      }
+      ensureDeviceSelection();
+      node.innerHTML = state.devices.map(device => {
+        const current = device.id === state.deviceId;
+        const stateText = device.state
+          ? (device.state.playing ? "正在播放 · " : "已暂停 · ")
+            + (device.state.title || "未选择视频")
+          : "离线";
+        return '<div class="device-card' + (device.online ? " online" : "") + '">' +
+          '<div class="device-name"><span class="dot"></span>' +
+            escapeHtml(device.name || "未命名电视") + "</div>" +
+          '<div class="device-meta">' + escapeHtml(device.model || "未知型号") +
+            " · " + escapeHtml(device.appVersion || "版本未知") + "<br>" +
+            escapeHtml(stateText) + "</div>" +
+          '<div class="device-actions">' +
+            '<button class="button small ghost" type="button" data-device-report="' +
+              escapeHtml(device.id) + '">' + (current ? "当前报告" : "查看报告") + "</button>" +
+            '<button class="button small ghost" type="button" data-device-rename="' +
+              escapeHtml(device.id) + '">改名</button>' +
+            '<button class="button small danger" type="button" data-device-delete="' +
+              escapeHtml(device.id) + '">移除</button>' +
+          "</div>" +
+        "</div>";
+      }).join("");
+      $("#remoteLink").href = state.deviceId
+        ? "/remote?deviceId=" + encodeURIComponent(state.deviceId)
+        : "/remote";
+      $("#reportDeviceName").textContent = state.deviceId
+        ? "当前报告设备：" + ((state.devices.find(device => device.id === state.deviceId) || {}).name || "")
+        : "";
+    }
+
+    function formatWatch(millis) {
+      const totalMinutes = Math.max(0, Math.round((Number(millis) || 0) / 60000));
+      const hours = Math.floor(totalMinutes / 60);
+      const minutes = totalMinutes % 60;
+      if (hours && minutes) return hours + " 小时 " + minutes + " 分钟";
+      if (hours) return hours + " 小时";
+      return minutes + " 分钟";
+    }
+
+    function renderReport() {
+      const report = state.report;
+      $("#reportToday").textContent = report ? formatWatch(report.todayMs) : "0 分钟";
+      $("#reportTotal").textContent = report ? formatWatch(report.totalMs) : "0 分钟";
+      $("#reportGoal").textContent = report && report.goalMinutes > 0
+        ? "目标 " + report.goalMinutes + " 分钟" + (report.goalPause ? " · 自动暂停" : "")
+        : "未设置每日目标";
+      const chart = $("#weekChart");
+      if (!report || !report.days) {
+        chart.innerHTML = "";
+      } else {
+        const max = Math.max(1, ...report.days.map(day => Number(day.ms) || 0));
+        chart.innerHTML = report.days.map(day => {
+          const value = Number(day.ms) || 0;
+          const height = Math.max(4, Math.round(value / max * 100));
+          const label = String(day.date || "").slice(5).replace("-", "/");
+          return '<div class="week-day" title="' + escapeHtml(day.date || "") + " " +
+            escapeHtml(formatWatch(value)) + '">' +
+            '<div class="week-bar" style="height:' + height + '%"></div>' +
+            "<span>" + escapeHtml(label) + "</span></div>";
+        }).join("");
+      }
+      const recent = $("#recentItems");
+      if (!report || !report.items || !report.items.length) {
+        recent.innerHTML = '<div class="empty">还没有观看记录。</div>';
+        return;
+      }
+      recent.innerHTML = report.items.slice(0, 8).map(item =>
+        '<div class="recent-item">' +
+          '<span class="recent-title">' + escapeHtml(item.title || "未命名视频") + "</span>" +
+          '<span class="recent-time">' + escapeHtml(formatWatch(item.ms)) +
+            (item.completedAt ? " · 已看完" : "") + "</span>" +
+        "</div>"
+      ).join("");
+    }
+
+    async function loadReport() {
+      if (!state.deviceId) {
+        state.report = null;
+        renderReport();
+        return;
+      }
+      const deviceId = state.deviceId;
+      try {
+        const data = await api("/api/report?deviceId=" + encodeURIComponent(deviceId));
+        if (state.deviceId !== deviceId) return;
+        state.report = data;
+        renderReport();
+      } catch {
+        // The status card already shows server connectivity problems.
+      }
+    }
+
+    async function loadDevices() {
+      try {
+        const data = await api("/api/devices");
+        state.devices = data.devices || [];
+        ensureDeviceSelection();
+        renderDevices();
+        await loadReport();
+      } catch (error) {
+        toast("读取设备列表失败：" + error.message, "error");
+      }
+    }
+
+    function renderStatus() {
+      const status = state.status;
+      if (!status) return;
+      if (Array.isArray(status.devices)) state.devices = status.devices;
+      ensureDeviceSelection();
+      setConnection(true, "服务端在线");
+      const loginMetric = $("#loginMetric");
+      loginMetric.className = "metric " + (status.loggedIn ? "good" : "warn");
+      loginMetric.querySelector("strong").textContent = status.loggedIn ? "已登录" : "未登录";
+      loginMetric.querySelector("small").textContent = status.loggedIn
+        ? "可以搜索和解析视频"
+        : "点击右上角登录抖音";
+
+      const chromeMetric = $("#chromeMetric");
+      chromeMetric.className = "metric " + (status.chrome ? "good" : "warn");
+      chromeMetric.querySelector("strong").textContent = status.chrome ? "运行中" : "未启动";
+      chromeMetric.querySelector("small").textContent = status.chrome
+        ? "调试端口 " + (status.chromePort || "9223")
+        : "首次搜索时自动启动";
+
+      $("#playlistCount").textContent = String(status.playlistCount || 0);
+      $("#cacheSize").textContent = formatBytes(status.cacheBytes);
+      $("#serviceTitle").textContent = status.loggedIn ? "内容服务已就绪" : "等待抖音登录";
+      $("#serviceSubtitle").textContent = status.loggedIn
+        ? "搜索、队列和自动添加都在服务端运行，电视只负责播放。"
+        : "先登录抖音，再搜索或启用自动搜索。";
+      $("#serverUrl").textContent = status.serverUrl || window.location.origin;
+      const selectedDevice = state.devices.find(device => device.id === state.deviceId);
+      const tv = selectedDevice ? selectedDevice.state : status.tv;
+      const tvStatus = $("#tvStatus");
+      tvStatus.textContent = tv
+        ? "电视在线 · " + (tv.playing ? "正在播放" : "已暂停")
+        : "电视未连接";
+
+      const nowState = $("#nowState");
+      const nowTitle = $("#nowTitle");
+      const nowMeta = $("#nowMeta");
+      if (tv) {
+        nowState.textContent = tv.playing ? "正在播放" : "已暂停";
+        nowTitle.textContent = tv.title || "未选择视频";
+        nowMeta.textContent = formatClock(tv.position) + " / " + formatClock(tv.duration)
+          + (tv.sleepRemaining > 0 ? " · 睡眠剩余 " + Math.ceil(tv.sleepRemaining / 60) + " 分钟" : "");
+        $("#adminMode").value = String(Math.max(0, Math.min(2, Number(tv.mode) || 0)));
+        const sleepRemaining = Math.max(0, Number(tv.sleepRemaining) || 0);
+        $("#adminSleep").value = sleepRemaining > 0
+          ? String(Math.min(90, Math.max(15, Math.ceil(sleepRemaining / 900) * 15)))
+          : "0";
+      } else {
+        nowState.textContent = "等待电视连接";
+        nowTitle.textContent = "还没有播放内容";
+        nowMeta.textContent = "电视上线后会显示当前进度";
+      }
+
+      const loginButton = $("#loginBtn");
+      loginButton.textContent = status.loggedIn ? "已登录" : "登录抖音";
+      loginButton.disabled = Boolean(status.loggedIn);
+      $("#loginBtnInline").textContent = status.loggedIn ? "已登录" : "打开抖音登录";
+      $("#loginBtnInline").disabled = Boolean(status.loggedIn);
+      $("#loginSpin").hidden = true;
+
+      if (status.loggedIn && $("#loginModal").classList.contains("show")) {
+        $("#loginModal").classList.remove("show");
+        toast("抖音登录成功", "ok");
+      }
+      renderDevices();
+    }
+
+    async function loadStatus() {
+      try {
+        state.status = await api("/api/status");
+        renderStatus();
+      } catch (error) {
+        setConnection(false, "服务端离线");
+        $("#serviceTitle").textContent = "服务端离线";
+        $("#serviceSubtitle").textContent = "请确认 node server.js 正在运行，且电视和电脑在同一个局域网。";
+      }
+    }
+
+    function setSmartForm(config) {
+      const safe = config || {};
+      const profile = safe.profile || {};
+      const llm = safe.llm || {};
+      const levels = llm.levels || {};
+      const fast = levels.fast || {};
+      const strong = levels.strong || {};
+      const budget = llm.dailyBudget || {};
+      const cache = safe.cache || {};
+      const pipeline = safe.pipeline || {};
+
+      $("#smartEnabled").checked = Boolean(safe.enabled);
+      $("#smartAutoRecommend").checked = Boolean(safe.autoRecommend);
+      $("#smartMode").value = safe.mode || "balanced";
+      $("#smartMinConfidence").value = Number(safe.minConfidence) || 0.8;
+      $("#smartMidway").value = Number(safe.midwayPercent) || 55;
+      $("#smartLowWatermark").value = Number(safe.lowWatermark) || 5;
+      $("#smartRefill").value = Number(safe.refillCount) || 2;
+      $("#smartMaxCandidates").value = Number(safe.maxCandidates) || 20;
+      $("#smartCooldown").value = Number(safe.cooldownDays) || 30;
+      $("#smartReplay").value = Number(safe.replayAfterDays) || 90;
+      $("#smartBlockedKeywords").value = (safe.blockedKeywords || []).join(", ");
+      $("#smartBlockedAuthors").value = (safe.blockedAuthors || []).join(", ");
+
+      $("#smartProfileName").value = profile.name || "未命名孩子";
+      $("#smartProfileGrade").value = profile.grade || "";
+      $("#smartProfileMaxDaily").value = Number(profile.maxDailyMinutes) || 0;
+      $("#smartProfileAgeMin").value = Number(profile.ageMin) || 0;
+      $("#smartProfileAgeMax").value = Number(profile.ageMax) || 0;
+      $("#smartProfileInterests").value = (profile.interests || []).join(", ");
+      $("#smartProfileAvoid").value = (profile.avoidTopics || []).join(", ");
+
+      $("#smartPipelineSearch").value = pipeline.searchFilter || "fast";
+      $("#smartPipelineRecommend").value = pipeline.recommendFilter || "fast";
+      $("#smartPipelineQuery").value = pipeline.queryGenerator || "strong";
+      $("#smartEscalate").checked = Boolean(safe.escalateToStrong);
+
+      $("#smartFastBaseUrl").value = fast.baseUrl || "";
+      $("#smartFastModel").value = fast.model || "";
+      $("#smartFastApiKey").value = fast.apiKey || "";
+      $("#smartFastMaxConcurrent").value = Number(fast.maxConcurrent) || 2;
+      $("#smartFastThinking").value = fast.thinkingMode || "disabled";
+      $("#smartFastTimeout").value = Number(fast.timeoutMs) || 20000;
+      $("#smartFastMaxTokens").value = Number(fast.maxTokens) || 1600;
+      $("#smartFastTemperature").value = Number(fast.temperature) || 0;
+
+      $("#smartStrongBaseUrl").value = strong.baseUrl || "";
+      $("#smartStrongModel").value = strong.model || "";
+      $("#smartStrongApiKey").value = strong.apiKey || "";
+      $("#smartStrongMaxConcurrent").value = Number(strong.maxConcurrent) || 1;
+      $("#smartStrongThinking").value = strong.thinkingMode || "disabled";
+      $("#smartStrongTimeout").value = Number(strong.timeoutMs) || 30000;
+      $("#smartStrongMaxTokens").value = Number(strong.maxTokens) || 2200;
+      $("#smartStrongTemperature").value = Number(strong.temperature) || 0;
+
+      $("#smartFastCalls").value = Number(budget.fastCalls) || 300;
+      $("#smartStrongCalls").value = Number(budget.strongCalls) || 60;
+      $("#smartFastTokens").value = Number(budget.fastTokens) || 500000;
+      $("#smartStrongTokens").value = Number(budget.strongTokens) || 200000;
+      $("#smartVerdictTtl").value = Number(llm.verdictCacheTtlHours) || 168;
+
+      $("#smartCacheTtl").value = Number(cache.ttlDays) || 7;
+      $("#smartCacheMaxGb").value = Math.max(1, Math.round(
+        (Number(cache.maxBytes) || 20 * 1024 * 1024 * 1024) / 1024 / 1024 / 1024));
+      $("#smartCacheInterval").value = Number(cache.cleanupIntervalHours) || 6;
+    }
+
+    function readSmartForm() {
+      const currentProfile = (state.smartConfig && state.smartConfig.profile) || {};
+      const fast = {
+        baseUrl: $("#smartFastBaseUrl").value.trim(),
+        model: $("#smartFastModel").value.trim(),
+        apiKey: $("#smartFastApiKey").value.trim(),
+        thinkingMode: $("#smartFastThinking").value,
+        timeoutMs: Math.round(clampSmartNumber($("#smartFastTimeout").value, 3000, 120000, 20000)),
+        maxTokens: Math.round(clampSmartNumber($("#smartFastMaxTokens").value, 50, 8000, 1600)),
+        temperature: clampSmartNumber($("#smartFastTemperature").value, 0, 2, 0.1),
+        maxConcurrent: Math.round(clampSmartNumber($("#smartFastMaxConcurrent").value, 1, 8, 2))
+      };
+      const strong = {
+        baseUrl: $("#smartStrongBaseUrl").value.trim(),
+        model: $("#smartStrongModel").value.trim(),
+        apiKey: $("#smartStrongApiKey").value.trim(),
+        thinkingMode: $("#smartStrongThinking").value,
+        timeoutMs: Math.round(clampSmartNumber($("#smartStrongTimeout").value, 3000, 120000, 30000)),
+        maxTokens: Math.round(clampSmartNumber($("#smartStrongMaxTokens").value, 50, 8000, 2200)),
+        temperature: clampSmartNumber($("#smartStrongTemperature").value, 0, 2, 0.2),
+        maxConcurrent: Math.round(clampSmartNumber($("#smartStrongMaxConcurrent").value, 1, 8, 1))
+      };
+      const profile = {
+        id: currentProfile.id || "profile-grade3",
+        name: $("#smartProfileName").value.trim() || "未命名孩子",
+        ageMin: Math.round(clampSmartNumber($("#smartProfileAgeMin").value, 0, 18, 8)),
+        ageMax: Math.round(clampSmartNumber($("#smartProfileAgeMax").value, 0, 18, 9)),
+        grade: $("#smartProfileGrade").value.trim(),
+        interests: splitSmartList($("#smartProfileInterests").value),
+        avoidTopics: splitSmartList($("#smartProfileAvoid").value),
+        maxDailyMinutes: Math.round(clampSmartNumber($("#smartProfileMaxDaily").value, 0, 600, 30)),
+        strictness: $("#smartMode").value
+      };
+      if (profile.ageMin > profile.ageMax) {
+        const temp = profile.ageMin;
+        profile.ageMin = profile.ageMax;
+        profile.ageMax = temp;
+      }
+      return {
+        enabled: $("#smartEnabled").checked,
+        autoRecommend: $("#smartAutoRecommend").checked,
+        mode: $("#smartMode").value,
+        midwayPercent: Math.round(clampSmartNumber($("#smartMidway").value, 10, 95, 55)),
+        lowWatermark: Math.round(clampSmartNumber($("#smartLowWatermark").value, 1, 30, 5)),
+        refillCount: Math.round(clampSmartNumber($("#smartRefill").value, 1, 5, 2)),
+        maxCandidates: Math.round(clampSmartNumber($("#smartMaxCandidates").value, 5, 50, 20)),
+        cooldownDays: Math.round(clampSmartNumber($("#smartCooldown").value, 1, 365, 30)),
+        replayAfterDays: Math.round(clampSmartNumber($("#smartReplay").value, 1, 365, 90)),
+        minConfidence: clampSmartNumber($("#smartMinConfidence").value, 0.5, 1, 0.8),
+        blockedKeywords: splitSmartList($("#smartBlockedKeywords").value),
+        blockedAuthors: splitSmartList($("#smartBlockedAuthors").value),
+        profile,
+        pipeline: {
+          searchFilter: $("#smartPipelineSearch").value,
+          recommendFilter: $("#smartPipelineRecommend").value,
+          queryGenerator: $("#smartPipelineQuery").value
+        },
+        escalateToStrong: $("#smartEscalate").checked,
+        llm: {
+          levels: { fast, strong },
+          dailyBudget: {
+            fastCalls: Math.round(clampSmartNumber($("#smartFastCalls").value, 1, 100000, 300)),
+            strongCalls: Math.round(clampSmartNumber($("#smartStrongCalls").value, 1, 100000, 60)),
+            fastTokens: Math.round(clampSmartNumber($("#smartFastTokens").value, 1000, 100000000, 500000)),
+            strongTokens: Math.round(clampSmartNumber($("#smartStrongTokens").value, 1000, 100000000, 200000))
+          },
+          verdictCacheTtlHours: Math.round(clampSmartNumber($("#smartVerdictTtl").value, 1, 720, 168))
+        },
+        cache: {
+          ttlDays: Math.round(clampSmartNumber($("#smartCacheTtl").value, 1, 90, 7)),
+          maxBytes: Math.round(clampSmartNumber($("#smartCacheMaxGb").value, 1, 1024, 20) * 1024 * 1024 * 1024),
+          cleanupIntervalHours: Math.round(clampSmartNumber($("#smartCacheInterval").value, 1, 168, 6))
+        }
+      };
+    }
+
+    async function loadSmartConfig(syncForm) {
+      try {
+        const data = await api("/api/smart/config");
+        state.smartConfig = data.config || {};
+        if (syncForm) setSmartForm(state.smartConfig);
+      } catch (error) {
+        if (syncForm) toast("读取智能推荐配置失败：" + error.message, "error");
+      }
+    }
+
+    function renderSmartStatus() {
+      const status = state.smartStatus;
+      if (!status) return;
+      const running = Boolean(status.enabled);
+      const degraded = Boolean(status.degraded);
+      $("#smartEngineMetric").className = "smart-metric "
+        + (!running || degraded ? "warn" : "good");
+      $("#smartEngineState").textContent = !running ? "已关闭" : degraded ? "降级运行" : "运行中";
+      $("#smartModeLabel").textContent = (status.mode || "balanced")
+        + " · 自动推荐 " + (status.autoRecommend ? "开" : "关");
+      const fast = status.llm && status.llm.fast ? status.llm.fast : {};
+      const strong = status.llm && status.llm.strong ? status.llm.strong : {};
+      const calls = (Number(fast.callsToday) || 0) + (Number(strong.callsToday) || 0);
+      const tokens = (Number(fast.tokensToday) || 0) + (Number(strong.tokensToday) || 0);
+      $("#smartCallsToday").textContent = calls + " 次";
+      $("#smartTokensToday").textContent = tokens.toLocaleString("zh-CN") + " tokens";
+      $("#smartPending").textContent = String(status.pendingReviews || 0);
+      $("#smartPendingMetric").className = "smart-metric "
+        + ((status.pendingReviews || 0) > 0 ? "warn" : "");
+      const cache = status.cache || {};
+      $("#smartCacheUsage").textContent = formatBytes(cache.bytes);
+      $("#smartLastRecommend").textContent = status.lastRecommendationAt
+        ? "上次：" + (status.lastRecommendation || "已推荐")
+        : "尚未推荐";
+      $("#smartReviewCount").textContent = String(
+        state.smartReviews.length || status.pendingReviews || 0);
+      $("#smartCacheBytes").textContent = formatBytes(cache.bytes);
+      $("#smartCacheEntries").textContent = (cache.entries || 0) + " 个文件";
+      $("#smartCacheOldest").textContent = cache.oldestAt
+        ? formatTime(cache.oldestAt) : "暂无";
+      $("#smartCacheHit").textContent = formatPercent(cache.hitRate);
+      $("#smartCacheLast").textContent = cache.lastCleanupAt
+        ? formatTime(cache.lastCleanupAt) : "尚未运行";
+      $("#smartCacheDeleted").textContent = "删除 " + (cache.lastCleanupDeleted || 0) + " 个文件";
+    }
+
+    async function loadSmartStatus() {
+      try {
+        state.smartStatus = await api("/api/smart/status");
+        renderSmartStatus();
+      } catch {
+        // The main status card reports connectivity problems.
+      }
+    }
+
+    function renderSmartReviews() {
+      const node = $("#smartReviewList");
+      const reviews = state.smartReviews || [];
+      const suggested = reviews.filter(review =>
+        review.verdict && review.verdict.modelDecision === "allow");
+      $("#smartReviewCount").textContent = String(reviews.length);
+      const approveButton = $("#smartApproveSuggested");
+      approveButton.textContent = "通过建议项 (" + suggested.length + ")";
+      approveButton.disabled = suggested.length === 0;
+      if (!reviews.length) {
+        node.innerHTML = '<div class="empty">没有待审内容。<br>模型拿不准时会自动放到这里。</div>';
+        return;
+      }
+      node.innerHTML = reviews.map(review => {
+        const item = review.item || {};
+        const verdict = review.verdict || {};
+        const cover = item.cover
+          ? '<img loading="lazy" src="' + escapeHtml(item.cover) + '" alt="">' : "";
+        const suggestedBadge = verdict.modelDecision === "allow"
+          ? '<span class="verdict-badge allow">建议通过</span>' : "";
+        return '<div class="review-card">' +
+          '<div class="review-cover">' + cover + "</div>" +
+          "<div>" +
+            '<div class="review-title">' + escapeHtml(item.title || "未命名视频") + "</div>" +
+            '<div class="review-meta">' + escapeHtml(item.author || "未知作者") +
+              " · " + escapeHtml(formatTime(review.createdAt)) + " " +
+              verdictBadgeHtml(verdict) + " " + suggestedBadge + "</div>" +
+            '<div class="review-reason">' +
+              escapeHtml(verdict.reason || "模型建议人工确认") + "</div>" +
+          "</div>" +
+          '<div class="review-actions">' +
+            '<button class="button small" type="button" data-review-approve="' +
+              escapeHtml(review.id) + '">通过</button>' +
+            '<button class="button small danger" type="button" data-review-reject="' +
+              escapeHtml(review.id) + '">拒绝</button>' +
+          "</div>" +
+        "</div>";
+      }).join("");
+    }
+
+    async function loadSmartReviews() {
+      try {
+        const data = await api("/api/smart/review?status=pending&limit=100");
+        state.smartReviews = data.reviews || [];
+        renderSmartReviews();
+      } catch {
+        // Keep the last review list on transient errors.
+      }
+    }
+
+    function setSmartTab(tab) {
+      document.querySelectorAll(".smart-tab").forEach(button => {
+        const active = button.dataset.smartTab === tab;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      document.querySelectorAll(".smart-panel").forEach(panel => {
+        panel.classList.toggle("active", panel.dataset.smartPanel === tab);
+      });
+      if (tab === "review") loadSmartReviews();
+    }
+
+    async function saveSmartConfig() {
+      if (state.smartBusy) return;
+      state.smartBusy = true;
+      const button = $("#smartSaveBtn");
+      const old = button.textContent;
+      button.disabled = true;
+      button.innerHTML = '<span class="spin"></span>保存中';
+      try {
+        const config = readSmartForm();
+        const data = await api("/api/smart/config", {
+          method: "PUT",
+          body: JSON.stringify({ config })
+        });
+        state.smartConfig = data.config || config;
+        setSmartForm(state.smartConfig);
+        toast("智能推荐设置已保存", "ok");
+        await Promise.all([loadSmartStatus(), loadSmartReviews()]);
+      } catch (error) {
+        toast("保存失败：" + error.message, "error");
+      } finally {
+        state.smartBusy = false;
+        button.disabled = false;
+        button.textContent = old;
+      }
+    }
+
+    async function testSmartLlm(level) {
+      const strong = level === "strong";
+      const button = $(strong ? "#smartTestStrong" : "#smartTestFast");
+      const resultNode = $(strong ? "#smartStrongTestResult" : "#smartFastTestResult");
+      button.disabled = true;
+      resultNode.className = "llm-test-result";
+      resultNode.textContent = "测试中…";
+      try {
+        const data = await api("/api/smart/llm/test", {
+          method: "POST",
+          body: JSON.stringify({ level })
+        });
+        const result = data.result || {};
+        if (result.ok) {
+          const usage = result.usage || {};
+          resultNode.className = "llm-test-result ok";
+          resultNode.textContent = result.model + " · " + result.latencyMs + "ms · " +
+            (usage.totalTokens || 0) + " tokens";
+        } else {
+          resultNode.className = "llm-test-result error";
+          resultNode.textContent = result.message || "测试失败";
+        }
+      } catch (error) {
+        resultNode.className = "llm-test-result error";
+        resultNode.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function recommendNow() {
+      if (state.smartBusy) return;
+      state.smartBusy = true;
+      const button = $("#smartRecommendBtn");
+      const old = button.textContent;
+      button.disabled = true;
+      button.innerHTML = '<span class="spin"></span>推荐中';
+      try {
+        const data = await api("/api/smart/recommend", {
+          method: "POST",
+          body: JSON.stringify({
+            force: true,
+            reason: "manual",
+            deviceId: state.deviceId || undefined
+          })
+        });
+        const result = data.result || {};
+        if (result.ok === false) {
+          toast("推荐未执行：" + (result.message || result.reason || "未知原因"), "error");
+        } else if (result.added) {
+          toast("已补充 " + result.added + " 条，待审 " + (result.pending || 0) + " 条", "ok");
+        } else {
+          toast("没有找到合适的新内容", "error");
+        }
+        await Promise.all([loadPlaylist(), loadSmartStatus(), loadSmartReviews()]);
+      } catch (error) {
+        toast("推荐失败：" + error.message, "error");
+      } finally {
+        state.smartBusy = false;
+        button.disabled = false;
+        button.textContent = old;
+      }
+    }
+
+    async function decideReview(id, decision) {
+      const note = prompt(
+        decision === "approved" ? "通过备注（可留空）" : "拒绝原因（可留空）", "");
+      if (note === null) return;
+      try {
+        await api("/api/smart/review/" + encodeURIComponent(id), {
+          method: "POST",
+          body: JSON.stringify({ decision, note })
+        });
+        toast(decision === "approved" ? "已通过并加入队列" : "已拒绝", "ok");
+        await Promise.all([loadSmartReviews(), loadSmartStatus(), loadPlaylist()]);
+      } catch (error) {
+        toast("处理失败：" + error.message, "error");
+      }
+    }
+
+    async function batchReview(decision, ids) {
+      if (!ids.length) {
+        toast("没有可处理的内容", "error");
+        return;
+      }
+      const label = decision === "approved" ? "通过" : "拒绝";
+      if (!confirm("确定要" + label + "选中的 " + ids.length + " 条内容吗？")) return;
+      try {
+        const data = await api("/api/smart/review/batch", {
+          method: "POST",
+          body: JSON.stringify({ decision, ids })
+        });
+        const count = decision === "approved" ? data.approved : data.rejected;
+        toast("已" + label + " " + count + " 条" +
+          (data.failed && data.failed.length ? "，跳过 " + data.failed.length + " 条" : ""), "ok");
+        await Promise.all([loadSmartReviews(), loadSmartStatus(), loadPlaylist()]);
+      } catch (error) {
+        toast("批量处理失败：" + error.message, "error");
+      }
+    }
+
+    async function cleanSmartCache() {
+      if (!confirm("立即清理服务端缓存？超过保留期或容量上限的文件会被删除。")) return;
+      const button = $("#smartCleanCache");
+      const resultNode = $("#smartCacheResult");
+      button.disabled = true;
+      resultNode.className = "llm-test-result";
+      resultNode.textContent = "清理中…";
+      try {
+        const data = await api("/api/cache/cleanup", {
+          method: "POST",
+          body: "{}"
+        });
+        resultNode.className = "llm-test-result ok";
+        resultNode.textContent = "删除 " + (data.deleted || 0) + " 个文件，释放 " +
+          formatBytes(data.deletedBytes || 0);
+        await loadSmartStatus();
+      } catch (error) {
+        resultNode.className = "llm-test-result error";
+        resultNode.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    function coverHtml(item, className) {
+      const cover = item.cover
+        ? '<img loading="lazy" src="' + escapeHtml(item.cover) + '" alt="">'
+        : '<span class="cover-fallback">▷</span>';
+      return '<div class="' + className + '">' + cover +
+        (item.duration ? '<span class="duration">' + formatDuration(item.duration) + "</span>" : "") +
+        "</div>";
+    }
+
+    function renderResults() {
+      const node = $("#results");
+      if (!state.results.length) {
+        node.innerHTML = '<div class="empty">没有找到可播放的结果。<br>换个关键词，或确认抖音已登录。</div>';
+        return;
+      }
+      node.innerHTML = state.results.map((item, index) =>
+        '<article class="result">' +
+          coverHtml(item, "cover") +
+          '<div class="result-body">' +
+            '<div class="result-title">' + escapeHtml(item.title || "未命名视频") + "</div>" +
+            '<div class="result-foot"><span>#' + (index + 1) + " · " + formatDuration(item.duration) + "</span>" +
+              '<div class="result-actions">' + verdictBadgeHtml(item.verdict) +
+              '<button class="button small ghost" type="button" data-add="' + escapeHtml(item.id) + '">' +
+                (!item.verdict || item.verdict.decision === "allow" ? "加入队列" : "强制加入") +
+              "</button></div>" +
+            "</div>" +
+          "</div>" +
+        "</article>"
+      ).join("");
+    }
+
+    function renderPlaylist() {
+      const node = $("#playlist");
+      if (!state.playlist.length) {
+        node.innerHTML = '<div class="empty">队列还是空的。<br>搜索后点“加入队列”。</div>';
+        return;
+      }
+      node.innerHTML = state.playlist.map((item, index) => {
+        const watched = Boolean(state.deviceId && Array.isArray(item.playedBy)
+          && item.playedBy.includes(state.deviceId));
+        const kind = item.mediaKind === "local" ? "local"
+          : item.mediaKind === "link" ? "link" : "";
+        const kindBadge = kind
+          ? '<span class="media-badge ' + kind + '">' + (kind === "local" ? "本地" : "直链") + "</span> "
+          : "";
+        return '<div class="queue-item">' +
+          '<div class="queue-index">' + String(index + 1).padStart(2, "0") + "</div>" +
+          coverHtml(item, "queue-cover") +
+          "<div>" +
+            '<div class="queue-title">' + escapeHtml(item.title || "未命名视频") + "</div>" +
+            '<div class="queue-meta">' + kindBadge + escapeHtml(item.keyword || "手动添加") + " · " + formatDuration(item.duration) + "</div>" +
+            '<div class="queue-verdict">' + verdictBadgeHtml(item.verdict) +
+              (watched ? '<span class="verdict-badge review" title="该设备已观看，冷却期内不会重复播放">已看</span>' : "") +
+            "</div>" +
+          "</div>" +
+          '<div class="queue-actions">' +
+            '<button class="play-button" type="button" data-subtitle="' + escapeHtml(item.id) + '">字幕</button>' +
+            '<button class="play-button" type="button" data-play="' + escapeHtml(item.id) + '">播放</button>' +
+            '<button class="icon-button" type="button" title="移除" data-remove="' + escapeHtml(item.id) + '">×</button>' +
+          "</div>" +
+        "</div>"
+      }).join("");
+    }
+
+    async function playItem(id) {
+      try {
+        await api("/api/command", {
+          method: "POST",
+          body: JSON.stringify({ action: "playItem", id, deviceId: state.deviceId || undefined })
+        });
+        toast("已发送播放指令", "ok");
+      } catch (error) {
+        toast("播放指令失败：" + error.message, "error");
+      }
+    }
+
+    async function sendCommand(action, value) {
+      try {
+        const command = { action, deviceId: state.deviceId || undefined };
+        if (value !== undefined) command.value = value;
+        await api("/api/command", { method: "POST", body: JSON.stringify(command) });
+        toast("指令已发送", "ok");
+        setTimeout(loadStatus, 600);
+      } catch (error) {
+        toast("指令失败：" + error.message, "error");
+      }
+    }
+
+    async function loadPlaylist() {
+      try {
+        const data = await api("/api/playlist");
+        state.playlist = data.items || [];
+        renderPlaylist();
+      } catch (error) {
+        toast("读取播放列表失败：" + error.message, "error");
+      }
+    }
+
+    function renderDefaultKeywords() {
+      const node = $("#defaultChips");
+      const words = state.defaultKeywords || [];
+      if (!words.length) {
+        node.innerHTML = '<span class="default-empty">还没有默认关键词。添加后电视端会优先显示。</span>';
+        return;
+      }
+      node.innerHTML = words.map((word, index) =>
+        '<span class="default-chip">' +
+          "<span>" + escapeHtml(word) + "</span>" +
+          '<button class="default-chip-remove" type="button" title="移除" data-default-remove="' +
+            index + '">×</button>' +
+        "</span>"
+      ).join("");
+    }
+
+    function addDefaultKeyword(value) {
+      const word = String(value || "").trim().slice(0, 40);
+      if (!word) return false;
+      if (state.defaultKeywords.includes(word)) {
+        toast("这个关键词已经存在", "error");
+        return false;
+      }
+      if (state.defaultKeywords.length >= 20) {
+        toast("最多添加 20 个默认关键词", "error");
+        return false;
+      }
+      state.defaultKeywords.push(word);
+      renderDefaultKeywords();
+      return true;
+    }
+
+    async function saveDefaultKeywords() {
+      try {
+        const data = await api("/api/config", {
+          method: "POST",
+          body: JSON.stringify({ defaultKeywords: state.defaultKeywords })
+        });
+        state.defaultKeywords = data.config.defaultKeywords || [];
+        renderDefaultKeywords();
+        toast("默认搜索词已保存", "ok");
+      } catch (error) {
+        toast("保存默认词失败：" + error.message, "error");
+      }
+    }
+
+    function mediaBadgeHtml(kind, status, enabled) {
+      if (kind === "local") {
+        return '<span class="media-badge local">本地</span>';
+      }
+      if (!enabled) {
+        return '<span class="media-badge disabled">已停用</span>';
+      }
+      const labels = {
+        ready: "已就绪",
+        downloading: "下载中",
+        queued: "排队中",
+        pending: "待下载",
+        error: "失败"
+      };
+      return '<span class="media-badge ' + escapeHtml(status || "pending") + '">' +
+        escapeHtml(labels[status] || status || "待下载") + "</span>";
+    }
+
+    function mediaFileHtml(file) {
+      const meta = [];
+      if (file.size) meta.push(formatBytes(file.size));
+      if (file.duration) meta.push(formatDuration(file.duration));
+      meta.push(file.path || file.name || "");
+      return '<div class="media-row">' +
+        "<div>" +
+          '<div class="media-title">' + escapeHtml(file.title || file.name || "未命名视频") + "</div>" +
+          '<div class="media-meta">' + escapeHtml(meta.join(" · ")) + "</div>" +
+          '<div class="media-meta">' + mediaBadgeHtml("local", "", true) +
+            (file.inQueue ? '<span class="media-badge ready">在队列</span>' : "") +
+          "</div>" +
+        "</div>" +
+        '<div class="media-actions">' +
+          (file.inQueue
+            ? '<button class="play-button" type="button" data-media-play="' +
+              escapeHtml(file.id) + '">播放</button>'
+            : "") +
+        "</div>" +
+      "</div>";
+    }
+
+    function mediaLinkHtml(link) {
+      const status = link.status || "pending";
+      const progress = link.total > 0
+        ? Math.min(100, Math.round((link.size || 0) / link.total * 100)) : 0;
+      const meta = [];
+      if (link.size) meta.push(formatBytes(link.size));
+      if (link.enabled && link.total > 0 && status === "downloading") meta.push(progress + "%");
+      meta.push(link.ext ? link.ext.toUpperCase() : "直链");
+      return '<div class="media-row">' +
+        "<div>" +
+          '<div class="media-title">' + escapeHtml(link.title || link.url || "未命名视频") + "</div>" +
+          '<div class="media-meta">' + escapeHtml(meta.join(" · ")) + "</div>" +
+          '<div class="media-meta">' + mediaBadgeHtml("link", status, link.enabled) +
+            (link.inQueue ? '<span class="media-badge ready">在队列</span>' : "") +
+          "</div>" +
+          (status === "downloading" && link.total > 0
+            ? '<div class="media-progress"><i style="width:' + progress + '%"></i></div>'
+            : "") +
+          (status === "error" && link.error
+            ? '<div class="media-error">' + escapeHtml(link.error) + "</div>"
+            : "") +
+        "</div>" +
+        '<div class="media-actions">' +
+          (link.enabled && link.inQueue
+            ? '<button class="play-button" type="button" data-media-play="' +
+              escapeHtml(link.id) + '">播放</button>'
+            : "") +
+          '<button class="play-button" type="button" data-link-toggle="' +
+            escapeHtml(link.id) + '">' + (link.enabled ? "停用" : "启用") + "</button>" +
+          (link.enabled
+            ? '<button class="play-button" type="button" data-link-download="' +
+              escapeHtml(link.id) + '">' + (status === "error" ? "重试" : "下载") + "</button>"
+            : "") +
+          '<button class="icon-button" type="button" title="删除" data-link-delete="' +
+            escapeHtml(link.id) + '">×</button>' +
+        "</div>" +
+      "</div>";
+    }
+
+    function renderMedia() {
+      if (!state.media) return;
+      const media = state.media;
+      $("#mediaFolder").textContent = "媒体文件夹：" + (media.folder || "未配置");
+      $("#mediaAutoSync").checked = Boolean(media.autoSync);
+      const scanState = $("#mediaScanState");
+      scanState.textContent = media.lastScanAt
+        ? "上次扫描 " + formatTime(media.lastScanAt) : "尚未扫描";
+      scanState.classList.toggle("error", Boolean(media.scanError));
+      const errorNode = $("#mediaScanError");
+      errorNode.hidden = !media.scanError;
+      errorNode.textContent = media.scanError ? "扫描失败：" + media.scanError : "";
+      const localNode = $("#localMedia");
+      localNode.innerHTML = (media.files || []).length
+        ? media.files.map(mediaFileHtml).join("")
+        : '<div class="media-empty">媒体文件夹里还没有视频。<br>支持 MP4、MKV、WebM、AVI、MOV、TS 等格式。</div>';
+      const linkNode = $("#linkMedia");
+      linkNode.innerHTML = (media.links || []).length
+        ? media.links.map(mediaLinkHtml).join("")
+        : '<div class="media-empty">还没有添加视频直链。<br>输入 https:// 地址后点击添加。</div>';
+    }
+
+    async function loadMedia() {
+      try {
+        state.media = await api("/api/media");
+        renderMedia();
+      } catch (error) {
+        toast("读取媒体库失败：" + error.message, "error");
+      }
+    }
+
+    async function addMediaLink(event) {
+      event.preventDefault();
+      const url = $("#linkUrl").value.trim();
+      const title = $("#linkTitle").value.trim();
+      if (!/^https?:\/\//i.test(url)) {
+        toast("请输入有效的视频直链", "error");
+        return;
+      }
+      const button = $("#linkForm").querySelector("button");
+      button.disabled = true;
+      try {
+        const data = await api("/api/media/links", {
+          method: "POST",
+          body: JSON.stringify({ url, title })
+        });
+        state.media = data.media;
+        state.playlist = data.items || state.playlist;
+        renderMedia();
+        renderPlaylist();
+        $("#linkUrl").value = "";
+        $("#linkTitle").value = "";
+        toast("视频直链已添加，正在准备播放", "ok");
+      } catch (error) {
+        toast("添加直链失败：" + error.message, "error");
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function updateMediaLink(id, body, message) {
+      try {
+        const data = await api("/api/media/links/" + encodeURIComponent(id), {
+          method: "POST",
+          body: JSON.stringify(body)
+        });
+        state.media = data.media;
+        state.playlist = data.items || state.playlist;
+        renderMedia();
+        renderPlaylist();
+        toast(message, "ok");
+      } catch (error) {
+        toast("操作失败：" + error.message, "error");
+      }
+    }
+
+    async function deleteMediaLink(id) {
+      const link = ((state.media && state.media.links) || [])
+        .find(entry => entry.id === id);
+      if (!confirm("删除媒体链接「" + (link ? link.title : "") +
+        "」？已下载的文件也会一并删除。")) return;
+      try {
+        const data = await api("/api/media/links/" + encodeURIComponent(id),
+          { method: "DELETE" });
+        state.media = data.media;
+        state.playlist = data.items || state.playlist;
+        renderMedia();
+        renderPlaylist();
+        toast("媒体链接已删除", "ok");
+      } catch (error) {
+        toast("删除失败：" + error.message, "error");
+      }
+    }
+
+    async function scanMedia() {
+      const button = $("#scanMediaBtn");
+      button.disabled = true;
+      button.innerHTML = '<span class="spin"></span>扫描中';
+      try {
+        const data = await api("/api/media/scan", { method: "POST", body: "{}" });
+        state.media = data.media;
+        renderMedia();
+        toast("扫描完成：新增 " + (data.added || 0) + "，更新 " +
+          (data.updated || 0) + "，移除 " + (data.removed || 0), "ok");
+        await loadPlaylist();
+      } catch (error) {
+        toast("扫描失败：" + error.message, "error");
+      } finally {
+        button.disabled = false;
+        button.textContent = "立即扫描";
+      }
+    }
+
+    async function toggleMediaAutoSync() {
+      const enabled = $("#mediaAutoSync").checked;
+      try {
+        const data = await api("/api/config", {
+          method: "POST",
+          body: JSON.stringify({ mediaAutoSync: enabled })
+        });
+        if (state.media) state.media.autoSync = data.config.mediaAutoSync;
+        renderMedia();
+        toast(enabled ? "媒体自动同步已开启" : "媒体自动同步已关闭", "ok");
+      } catch (error) {
+        toast("保存失败：" + error.message, "error");
+        await loadMedia();
+      }
+    }
+
+    async function doSearch(event) {
+      event.preventDefault();
+      if (state.busy) return;
+      const keyword = $("#keyword").value.trim();
+      if (!keyword) {
+        toast("请输入搜索关键词", "error");
+        return;
+      }
+      state.busy = true;
+      const button = $("#searchBtn");
+      const old = button.textContent;
+      button.disabled = true;
+      button.innerHTML = '<span class="spin"></span>搜索中';
+      $("#results").innerHTML = '<div class="empty">服务端正在打开抖音搜索，请稍候…</div>';
+      try {
+        const data = await api("/api/search?q=" + encodeURIComponent(keyword));
+        state.results = data.results || [];
+        renderResults();
+        if (state.results.length) toast("找到 " + state.results.length + " 条结果", "ok");
+      } catch (error) {
+        state.results = [];
+        renderResults();
+        const message = error.code === "login_required"
+          ? "抖音要求登录。请先点击右上角“登录抖音”。"
+          : "搜索失败：" + error.message;
+        toast(message, "error");
+        if (error.code === "login_required") openLoginModal();
+      } finally {
+        state.busy = false;
+        button.disabled = false;
+        button.textContent = old;
+      }
+    }
+
+    async function addItem(id) {
+      const item = state.results.find(entry => entry.id === id);
+      const blocked = item && item.verdict && item.verdict.decision !== "allow";
+      if (blocked && !confirm("该内容未通过智能审核，仍要强制加入队列吗？\n\n" +
+        (item.verdict.reason || "模型建议人工确认"))) {
+        return;
+      }
+      try {
+        const data = await api("/api/playlist/add", {
+          method: "POST",
+          body: JSON.stringify({ id, deviceId: state.deviceId || undefined, force: Boolean(blocked) })
+        });
+        state.playlist = data.items || state.playlist;
+        renderPlaylist();
+        toast(blocked ? "已强制加入播放队列" : "已加入播放队列", "ok");
+      } catch (error) {
+        toast("添加失败：" + error.message, "error");
+      }
+    }
+
+    async function removeItem(id) {
+      try {
+        const data = await api("/api/playlist/" + encodeURIComponent(id), { method: "DELETE" });
+        state.playlist = data.items || [];
+        renderPlaylist();
+        toast("已从队列移除", "ok");
+      } catch (error) {
+        toast("移除失败：" + error.message, "error");
+      }
+    }
+
+    async function loadSubtitle(id) {
+      $("#subtitleHint").textContent = "正在读取字幕…";
+      try {
+        const data = await api("/api/subtitle/" + encodeURIComponent(id));
+        if ($("#subtitleId").value !== id) return;
+        $("#subtitleText").value = data.text || "";
+        $("#subtitleHint").textContent = data.hasSubtitle
+          ? "已加载现有字幕，修改后点击保存。"
+          : "该视频还没有字幕，粘贴 SRT 内容后保存。";
+      } catch (error) {
+        if ($("#subtitleId").value === id) {
+          $("#subtitleText").value = "";
+          $("#subtitleHint").textContent = "字幕读取失败：" + error.message;
+        }
+      }
+    }
+
+    function openSubtitle(id) {
+      const item = state.playlist.find(entry => entry.id === id);
+      $("#subtitleTitle").textContent = item ? item.title : "编辑字幕";
+      $("#subtitleId").value = id;
+      $("#subtitleText").value = "";
+      $("#subtitleHint").textContent = "正在读取字幕…";
+      $("#subtitleModal").classList.add("show");
+      loadSubtitle(id);
+    }
+
+    function closeSubtitle() {
+      $("#subtitleModal").classList.remove("show");
+      $("#subtitleText").value = "";
+      $("#subtitleId").value = "";
+    }
+
+    async function saveSubtitle() {
+      const id = $("#subtitleId").value;
+      const text = $("#subtitleText").value;
+      if (!id) return;
+      if (!text.trim() && !confirm("字幕内容为空，确定删除这个视频的字幕？")) return;
+      const button = $("#saveSubtitleBtn");
+      const spin = $("#subtitleSpin");
+      button.disabled = true;
+      spin.hidden = false;
+      try {
+        await api("/api/subtitle", {
+          method: "POST",
+          body: JSON.stringify({ id, text })
+        });
+        toast(text.trim() ? "字幕已保存" : "字幕已删除", "ok");
+        closeSubtitle();
+      } catch (error) {
+        toast("字幕保存失败：" + error.message, "error");
+      } finally {
+        button.disabled = false;
+        spin.hidden = true;
+      }
+    }
+
+    async function clearPlaylist() {
+      if (!state.playlist.length) return;
+      if (!confirm("确定清空整个播放队列？")) return;
+      try {
+        const data = await api("/api/playlist", { method: "DELETE" });
+        state.playlist = data.items || [];
+        renderPlaylist();
+        toast("播放队列已清空", "ok");
+      } catch (error) {
+        toast("清空失败：" + error.message, "error");
+      }
+    }
+
+    function autoRowHtml(entry, index) {
+      return '<div class="auto-row" data-auto="' + index + '">' +
+        '<input class="input" type="text" value="' + escapeHtml(entry.keyword || "") + '" placeholder="搜索关键词">' +
+        '<input class="input" type="number" min="1" max="10080" value="' + (Number(entry.intervalMinutes) || 60) + '" title="间隔分钟">' +
+        '<input class="input" type="number" min="1" max="100" value="' + (Number(entry.maxItems) || 10) + '" title="每次最多添加">' +
+        '<button class="button small ghost" type="button" data-run="' + index + '">立即执行</button>' +
+        '<button class="icon-button" type="button" title="删除计划" data-auto-remove="' + index + '">×</button>' +
+      "</div>";
+    }
+
+    function renderAuto() {
+      const node = $("#autoRows");
+      if (!state.autoSearch.length) {
+        node.innerHTML = '<div class="empty">还没有自动搜索计划。<br>添加一个关键词，服务端会定时搜索并补充队列。</div>';
+        return;
+      }
+      node.innerHTML = state.autoSearch.map(autoRowHtml).join("");
+      const last = state.autoSearch.map(entry =>
+        entry.keyword + "：" + formatTime(entry.lastRun)
+      ).join(" · ");
+      $("#autoHint").textContent = "保存后立即生效。最近运行：" + last;
+    }
+
+    function renderFilters() {
+      const filters = state.filters || {};
+      $("#filterKeywords").value = (filters.excludeKeywords || []).join(", ");
+      $("#filterMin").value = Number(filters.minDuration) || 0;
+      $("#filterMax").value = Number(filters.maxDuration) || 0;
+      $("#filterSkipViewed").checked = Boolean(filters.skipViewed);
+    }
+
+    async function loadConfig() {
+      try {
+        const data = await api("/api/config");
+        state.autoSearch = data.autoSearch || [];
+        state.filters = data.filters || { excludeKeywords: [], minDuration: 0, maxDuration: 0, skipViewed: false };
+        state.defaultKeywords = data.defaultKeywords || [];
+        $("#goalMinutes").value = Number(data.dailyGoalMinutes) || 0;
+        $("#goalPause").checked = Boolean(data.dailyGoalPause);
+        renderAuto();
+        renderFilters();
+        renderDefaultKeywords();
+      } catch (error) {
+        toast("读取自动搜索配置失败：" + error.message, "error");
+      }
+    }
+
+    function readAutoRows() {
+      return Array.from(document.querySelectorAll(".auto-row")).map(row => {
+        const inputs = row.querySelectorAll("input");
+        return {
+          keyword: inputs[0].value.trim(),
+          intervalMinutes: Math.max(1, Math.min(10080, Number(inputs[1].value) || 60)),
+          maxItems: Math.max(1, Math.min(100, Number(inputs[2].value) || 10)),
+          lastRun: (state.autoSearch[Number(row.dataset.auto)] || {}).lastRun || 0
+        };
+      }).filter(entry => entry.keyword);
+    }
+
+    async function saveAuto() {
+      try {
+        const data = await api("/api/config", {
+          method: "POST",
+          body: JSON.stringify({ autoSearch: readAutoRows() })
+        });
+        state.autoSearch = data.config.autoSearch || [];
+        renderAuto();
+        toast("自动搜索计划已保存", "ok");
+      } catch (error) {
+        toast("保存失败：" + error.message, "error");
+      }
+    }
+
+    async function saveFilters() {
+      const excludeKeywords = $("#filterKeywords").value
+        .split(/[,，\n]/)
+        .map(word => word.trim())
+        .filter(Boolean);
+      const filters = {
+        excludeKeywords,
+        minDuration: Math.max(0, Math.min(1440, Number($("#filterMin").value) || 0)),
+        maxDuration: Math.max(0, Math.min(1440, Number($("#filterMax").value) || 0)),
+        skipViewed: $("#filterSkipViewed").checked
+      };
+      try {
+        const data = await api("/api/config", {
+          method: "POST",
+          body: JSON.stringify({ filters })
+        });
+        state.filters = data.config.filters || filters;
+        renderFilters();
+        toast("过滤规则已保存", "ok");
+      } catch (error) {
+        toast("保存失败：" + error.message, "error");
+      }
+    }
+
+    async function saveGoal() {
+      const minutes = Math.max(0, Math.min(600, Number($("#goalMinutes").value) || 0));
+      const pause = $("#goalPause").checked;
+      try {
+        const data = await api("/api/config", {
+          method: "POST",
+          body: JSON.stringify({ dailyGoalMinutes: minutes, dailyGoalPause: pause })
+        });
+        if (state.report) {
+          state.report.goalMinutes = data.config.dailyGoalMinutes;
+          state.report.goalPause = data.config.dailyGoalPause;
+        }
+        renderReport();
+        toast("每日目标已保存", "ok");
+      } catch (error) {
+        toast("保存失败：" + error.message, "error");
+      }
+    }
+
+    async function runAuto(index) {
+      const button = document.querySelector('[data-run="' + index + '"]');
+      if (button) {
+        button.disabled = true;
+        button.textContent = "执行中";
+      }
+      try {
+        const data = await api("/api/auto/run", {
+          method: "POST",
+          body: JSON.stringify({ index })
+        });
+        state.playlist = data.items || state.playlist;
+        renderPlaylist();
+        toast("自动搜索执行完成", "ok");
+        await Promise.all([loadStatus(), loadConfig()]);
+      } catch (error) {
+        toast("执行失败：" + error.message, "error");
+      } finally {
+        if (button) {
+          button.disabled = false;
+          button.textContent = "立即执行";
+        }
+      }
+    }
+
+    async function runAllAuto() {
+      const button = $("#runAllBtn");
+      button.disabled = true;
+      const old = button.textContent;
+      button.innerHTML = '<span class="spin"></span>执行中';
+      try {
+        const data = await api("/api/auto/run", { method: "POST", body: "{}" });
+        state.playlist = data.items || state.playlist;
+        renderPlaylist();
+        toast("已执行全部自动搜索", "ok");
+        await Promise.all([loadStatus(), loadConfig()]);
+      } catch (error) {
+        toast("执行失败：" + error.message, "error");
+      } finally {
+        button.disabled = false;
+        button.textContent = old;
+      }
+    }
+
+    function openLoginModal() {
+      $("#loginModal").classList.add("show");
+      if (state.status && state.status.loggedIn) return;
+      clearTimeout(state.loginTimer);
+      const poll = async () => {
+        await loadStatus();
+        if (state.status && state.status.loggedIn) {
+          $("#loginModal").classList.remove("show");
+          return;
+        }
+        state.loginTimer = setTimeout(poll, 2500);
+      };
+      state.loginTimer = setTimeout(poll, 1200);
+    }
+
+    async function openLogin() {
+      const button = $("#openLoginBtn");
+      const spin = $("#loginSpin");
+      button.disabled = true;
+      spin.hidden = false;
+      try {
+        await api("/api/login", { method: "POST", body: "{}" });
+        toast("登录窗口已打开，请在 Chrome 中扫码", "ok");
+      } catch (error) {
+        toast("打开登录窗口失败：" + error.message, "error");
+      } finally {
+        button.disabled = false;
+        spin.hidden = true;
+      }
+    }
+
+    $("#searchForm").addEventListener("submit", doSearch);
+    document.querySelectorAll("[data-command]").forEach(button => {
+      button.addEventListener("click", () => {
+        const value = button.dataset.value;
+        sendCommand(button.dataset.command, value === undefined ? undefined : Number(value));
+      });
+    });
+    $("#adminMode").addEventListener("change", event => {
+      sendCommand("setMode", Number(event.target.value));
+    });
+    $("#adminSleep").addEventListener("change", event => {
+      sendCommand("setSleepTimer", Number(event.target.value));
+    });
+    $("#refreshBtn").addEventListener("click", () => Promise.all([
+      loadStatus(), loadPlaylist(), loadConfig(), loadDevices(),
+      loadMedia(), loadSmartStatus(), loadSmartReviews()
+    ]));
+    $("#clearBtn").addEventListener("click", clearPlaylist);
+    $("#saveGoalBtn").addEventListener("click", saveGoal);
+    $("#loginBtn").addEventListener("click", openLoginModal);
+    $("#loginBtnInline").addEventListener("click", openLoginModal);
+    $("#openLoginBtn").addEventListener("click", openLogin);
+    $("#closeLoginBtn").addEventListener("click", () => {
+      clearTimeout(state.loginTimer);
+      $("#loginModal").classList.remove("show");
+    });
+    $("#loginModal").addEventListener("click", event => {
+      if (event.target === $("#loginModal")) {
+        clearTimeout(state.loginTimer);
+        $("#loginModal").classList.remove("show");
+      }
+    });
+    $("#closeSubtitleBtn").addEventListener("click", closeSubtitle);
+    $("#saveSubtitleBtn").addEventListener("click", saveSubtitle);
+    $("#subtitleModal").addEventListener("click", event => {
+      if (event.target === $("#subtitleModal")) closeSubtitle();
+    });
+    $("#subtitleText").addEventListener("keydown", event => {
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") saveSubtitle();
+    });
+    $("#saveAutoBtn").addEventListener("click", saveAuto);
+    $("#saveFilterBtn").addEventListener("click", saveFilters);
+    $("#runAllBtn").addEventListener("click", runAllAuto);
+    $("#addAutoBtn").addEventListener("click", () => {
+      state.autoSearch.push({ keyword: "", intervalMinutes: 60, maxItems: 10, lastRun: 0 });
+      renderAuto();
+      const rows = document.querySelectorAll(".auto-row input");
+      if (rows.length) rows[rows.length - 3].focus();
+    });
+    $("#results").addEventListener("click", event => {
+      const button = event.target.closest("[data-add]");
+      if (button) addItem(button.dataset.add);
+    });
+    $("#playlist").addEventListener("click", event => {
+      const button = event.target.closest("[data-remove]");
+      if (button) removeItem(button.dataset.remove);
+      const play = event.target.closest("[data-play]");
+      if (play) playItem(play.dataset.play);
+      const subtitle = event.target.closest("[data-subtitle]");
+      if (subtitle) openSubtitle(subtitle.dataset.subtitle);
+    });
+    $("#defaultForm").addEventListener("submit", event => {
+      event.preventDefault();
+      if (addDefaultKeyword($("#defaultInput").value)) {
+        $("#defaultInput").value = "";
+        $("#defaultInput").focus();
+      }
+    });
+    $("#saveDefaultsBtn").addEventListener("click", saveDefaultKeywords);
+    $("#defaultChips").addEventListener("click", event => {
+      const button = event.target.closest("[data-default-remove]");
+      if (!button) return;
+      state.defaultKeywords.splice(Number(button.dataset.defaultRemove), 1);
+      renderDefaultKeywords();
+    });
+    $("#scanMediaBtn").addEventListener("click", scanMedia);
+    $("#mediaAutoSync").addEventListener("change", toggleMediaAutoSync);
+    $("#linkForm").addEventListener("submit", addMediaLink);
+    $("#localMedia").addEventListener("click", event => {
+      const play = event.target.closest("[data-media-play]");
+      if (play) playItem(play.dataset.mediaPlay);
+    });
+    $("#linkMedia").addEventListener("click", event => {
+      const play = event.target.closest("[data-media-play]");
+      if (play) {
+        playItem(play.dataset.mediaPlay);
+        return;
+      }
+      const toggle = event.target.closest("[data-link-toggle]");
+      if (toggle) {
+        const link = ((state.media && state.media.links) || [])
+          .find(entry => entry.id === toggle.dataset.linkToggle);
+        updateMediaLink(toggle.dataset.linkToggle,
+          { enabled: !Boolean(link && link.enabled) },
+          link && link.enabled ? "媒体链接已停用" : "媒体链接已启用");
+        return;
+      }
+      const download = event.target.closest("[data-link-download]");
+      if (download) {
+        updateMediaLink(download.dataset.linkDownload, { download: true }, "已重新开始下载");
+        return;
+      }
+      const remove = event.target.closest("[data-link-delete]");
+      if (remove) deleteMediaLink(remove.dataset.linkDelete);
+    });
+    $("#deviceList").addEventListener("click", async event => {
+      const reportButton = event.target.closest("[data-device-report]");
+      if (reportButton) {
+        state.deviceId = reportButton.dataset.deviceReport;
+        renderDevices();
+        await loadReport();
+        return;
+      }
+      const renameButton = event.target.closest("[data-device-rename]");
+      if (renameButton) {
+        const device = state.devices.find(entry => entry.id === renameButton.dataset.deviceRename);
+        const name = prompt("输入新的设备名称", device ? device.name : "");
+        if (!name || !name.trim()) return;
+        try {
+          await api("/api/devices", {
+            method: "POST",
+            body: JSON.stringify({ id: renameButton.dataset.deviceRename, name: name.trim() })
+          });
+          toast("设备名称已更新", "ok");
+          await loadDevices();
+        } catch (error) {
+          toast("改名失败：" + error.message, "error");
+        }
+        return;
+      }
+      const deleteButton = event.target.closest("[data-device-delete]");
+      if (deleteButton) {
+        const device = state.devices.find(entry => entry.id === deleteButton.dataset.deviceDelete);
+        if (!confirm("移除设备 " + (device ? device.name : "") + "？观看记录也会一并删除。")) return;
+        try {
+          await api("/api/devices/" + encodeURIComponent(deleteButton.dataset.deviceDelete),
+            { method: "DELETE" });
+          toast("设备已移除", "ok");
+          state.deviceId = "";
+          await loadDevices();
+        } catch (error) {
+          toast("移除失败：" + error.message, "error");
+        }
+      }
+    });
+    $("#autoRows").addEventListener("click", event => {
+      const run = event.target.closest("[data-run]");
+      if (run) {
+        runAuto(Number(run.dataset.run));
+        return;
+      }
+      const remove = event.target.closest("[data-auto-remove]");
+      if (remove) {
+        state.autoSearch.splice(Number(remove.dataset.autoRemove), 1);
+        renderAuto();
+      }
+    });
+    $("#serverUrl").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText($("#serverUrl").textContent);
+        toast("服务端地址已复制", "ok");
+      } catch {
+        toast("复制失败，请手动选择地址", "error");
+      }
+    });
+    document.querySelectorAll("[data-smart-tab]").forEach(button => {
+      button.addEventListener("click", () => setSmartTab(button.dataset.smartTab));
+    });
+    $("#smartSaveBtn").addEventListener("click", saveSmartConfig);
+    $("#smartRecommendBtn").addEventListener("click", recommendNow);
+    $("#smartTestFast").addEventListener("click", () => testSmartLlm("fast"));
+    $("#smartTestStrong").addEventListener("click", () => testSmartLlm("strong"));
+    $("#smartRefreshReviews").addEventListener("click", loadSmartReviews);
+    $("#smartApproveSuggested").addEventListener("click", () => {
+      const ids = (state.smartReviews || [])
+        .filter(review => review.verdict && review.verdict.modelDecision === "allow")
+        .map(review => review.id);
+      batchReview("approved", ids);
+    });
+    $("#smartRecheckPage").addEventListener("click", async () => {
+      const ids = (state.smartReviews || []).map(review => review.id);
+      if (!ids.length) {
+        toast("没有可复审的内容", "error");
+        return;
+      }
+      if (!confirm("按当前规则重新审核本页 " + ids.length
+        + " 条内容？\n通过的内容会加入队列，拒绝的会移出待审。")) return;
+      const button = $("#smartRecheckPage");
+      const old = button.textContent;
+      button.disabled = true;
+      button.innerHTML = '<span class="spin"></span>审核中';
+      try {
+        const data = await api("/api/smart/review/recheck", {
+          method: "POST",
+          body: JSON.stringify({ ids })
+        });
+        toast("复审完成：通过 " + data.approved + "，拒绝 "
+          + data.rejected + "，待审 " + data.pending, "ok");
+        await Promise.all([loadSmartReviews(), loadSmartStatus(), loadPlaylist()]);
+      } catch (error) {
+        toast("复审失败：" + error.message, "error");
+      } finally {
+        button.disabled = false;
+        button.textContent = old;
+      }
+    });
+    $("#smartRejectPage").addEventListener("click", () => {
+      batchReview("rejected", (state.smartReviews || []).map(review => review.id));
+    });
+    $("#smartCleanCache").addEventListener("click", cleanSmartCache);
+    $("#smartReviewList").addEventListener("click", event => {
+      const approve = event.target.closest("[data-review-approve]");
+      if (approve) {
+        decideReview(approve.dataset.reviewApprove, "approved");
+        return;
+      }
+      const reject = event.target.closest("[data-review-reject]");
+      if (reject) decideReview(reject.dataset.reviewReject, "rejected");
+    });
+
+    loadStatus();
+    loadPlaylist();
+    loadConfig();
+    loadMedia();
+    loadDevices();
+    loadSmartConfig(true);
+    loadSmartStatus();
+    loadSmartReviews();
+    setInterval(loadStatus, 5000);
+    setInterval(loadPlaylist, 10000);
+    setInterval(loadMedia, 15000);
+    setInterval(loadReport, 30000);
+    setInterval(loadSmartStatus, 30000);
+    setInterval(loadSmartReviews, 30000);
+  </script>
+</body>
+</html>

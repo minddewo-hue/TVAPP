@@ -1,0 +1,506 @@
+package com.familytv.player;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URL;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+
+final class VideoCache {
+    static final long LIMIT_BYTES = 512L * 1024 * 1024;
+    static final long MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000;
+
+    private static final Object DISK_LOCK = new Object();
+    private static final Set<File> ACTIVE_PARTIALS = new HashSet<>();
+    private static final int MAX_ATTEMPTS = 3;
+    private static final int CONNECT_TIMEOUT_MS = 8000;
+    private static final int READ_TIMEOUT_MS = 300000;
+
+    interface Cancellation {
+        boolean requested();
+    }
+
+    interface Progress {
+        void update(long done, long total);
+    }
+
+    private final File directory;
+    private final long limit;
+    private final String base;
+    private String pinned;
+
+    VideoCache(File directory, long limit, String serverBase) {
+        this.directory = directory;
+        this.limit = limit;
+        this.base = ServerApi.normalize(serverBase);
+    }
+
+    void pin(String id) {
+        synchronized (DISK_LOCK) {
+            pinned = id == null ? null : id + ".mp4";
+        }
+    }
+
+    File find(String id) {
+        File file = fileFor(id);
+        if (file.isFile() && file.length() > 0) {
+            long now = System.currentTimeMillis();
+            if (now - file.lastModified() > 60000L) {
+                try {
+                    // Keep the seven-day TTL anchored to the last access, not
+                    // the original download time.
+                    file.setLastModified(now);
+                } catch (RuntimeException ignored) {
+                    // Best effort: playback still works if the mtime is stale.
+                }
+            }
+            return file;
+        }
+        return null;
+    }
+
+    Stats stats() {
+        synchronized (DISK_LOCK) {
+            File[] entries = directory.listFiles(VideoCache::isComplete);
+            long bytes = 0;
+            long oldest = Long.MAX_VALUE;
+            if (entries != null) {
+                for (File file : entries) {
+                    bytes += file.length();
+                    oldest = Math.min(oldest, file.lastModified());
+                }
+            }
+            return new Stats(bytes, entries == null ? 0 : entries.length,
+                entries != null && entries.length > 0 ? oldest : 0);
+        }
+    }
+
+    void remove(String id) {
+        synchronized (DISK_LOCK) {
+            File partial = partialFor(id);
+            File complete = fileFor(id);
+            if (partial.isFile()) {
+                partial.delete();
+            }
+            if (complete.isFile()) {
+                complete.delete();
+            }
+        }
+    }
+
+    void retain(Set<String> ids, String currentId) {
+        synchronized (DISK_LOCK) {
+            File[] entries = directory.listFiles(VideoCache::isComplete);
+            if (entries == null) {
+                return;
+            }
+            for (File file : entries) {
+                String name = file.getName();
+                String id = name.substring(0, name.length() - 4);
+                if (!ids.contains(id) && !id.equals(currentId)
+                        && !name.equals(pinned)) {
+                    file.delete();
+                }
+            }
+        }
+    }
+
+    File download(String id, String address, Cancellation cancelled, Progress progress) {
+        if (cancelled == null) {
+            throw new IllegalArgumentException("Missing download cancellation");
+        }
+        if (!isAddressAllowed(id, address)) {
+            throw new IllegalArgumentException("Unexpected video address");
+        }
+        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
+            return null;
+        }
+        File hit = find(id);
+        if (hit != null) {
+            return hit;
+        }
+        for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+            if (cancelled.requested()) {
+                return null;
+            }
+            try {
+                return downloadOne(id, address, cancelled, progress);
+            } catch (IOException error) {
+                if (cancelled.requested()) {
+                    return null;
+                }
+            }
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private File downloadOne(String id, String address, Cancellation cancelled,
+            Progress progress) throws IOException {
+        File partial = partialFor(id);
+        long offset = partial.isFile() ? partial.length() : 0;
+        if (offset > 0 && !hasValidHeader(partial)) {
+            if (!partial.delete()) {
+                throw new IOException("Could not replace an invalid partial download");
+            }
+            offset = 0;
+        }
+        HttpURLConnection connection = open(address, offset);
+        int status;
+        try {
+            status = connection.getResponseCode();
+        } catch (IOException error) {
+            connection.disconnect();
+            throw error;
+        }
+        try {
+            if (status == 416) {
+                partial.delete();
+                throw new IOException("Server rejected the resume offset");
+            }
+            if (status != 200 && status != 206) {
+                throw new IOException("Video endpoint returned HTTP " + status);
+            }
+            String type = connection.getContentType();
+            if (type == null || !(type.startsWith("video/")
+                    || type.startsWith("application/octet-stream"))) {
+                throw new IOException("Video endpoint returned " + type);
+            }
+
+            boolean append = status == 206 && offset > 0;
+            long total = -1;
+            if (status == 206) {
+                long start = contentRangeStart(connection);
+                if (start != offset) {
+                    throw new IOException("Unexpected content range start " + start);
+                }
+                total = contentRangeTotal(connection);
+                if (offset > 0 && !partial.isFile()) {
+                    offset = 0;
+                    append = false;
+                }
+            } else if (offset > 0) {
+                if (!partial.delete()) {
+                    throw new IOException("Could not restart an interrupted download");
+                }
+                offset = 0;
+                append = false;
+            }
+            long remaining = contentLength(connection);
+            if (total >= 0 && remaining >= 0 && remaining != total - offset) {
+                throw new IOException("Content length does not match the content range");
+            }
+            if (total > limit || offset + Math.max(0, remaining) > limit) {
+                throw new IOException("Video exceeds the cache limit");
+            }
+            if (remaining > 0) {
+                reserve(remaining);
+            }
+            try (InputStream input = connection.getInputStream()) {
+                return store(id, partial, input, offset, total, remaining, append,
+                    cancelled, progress);
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private File store(String id, File partial, InputStream input, long offset, long total,
+            long remaining, boolean append, Cancellation cancelled, Progress progress)
+            throws IOException {
+        synchronized (DISK_LOCK) {
+            ACTIVE_PARTIALS.add(partial);
+        }
+        boolean completed = false;
+        try {
+            if (offset > limit || total > limit || cancelled.requested()) {
+                throw new IOException("Download is oversized or cancelled");
+            }
+            try (FileOutputStream output = new FileOutputStream(partial, append)) {
+                byte[] buffer = new byte[64 * 1024];
+                long written = offset;
+                long lastProgress = 0;
+                for (int count; (count = input.read(buffer)) != -1; ) {
+                    if (cancelled.requested()) {
+                        throw new IOException("Download cancelled");
+                    }
+                    if (written + count > limit || (total >= 0 && written + count > total)) {
+                        throw new IOException("Download exceeded the expected size");
+                    }
+                    output.write(buffer, 0, count);
+                    written += count;
+                    if (progress != null) {
+                        long now = System.currentTimeMillis();
+                        if (now - lastProgress >= 250 || (total >= 0 && written == total)) {
+                            progress.update(written, total);
+                            lastProgress = now;
+                        }
+                    }
+                }
+                if (remaining >= 0 && written != offset + remaining) {
+                    throw new IOException("Download ended before Content-Length");
+                }
+                if (total >= 0 && written != total) {
+                    throw new IOException("Download ended before the expected size");
+                }
+            }
+            if (partial.length() < 8 || !hasValidHeader(partial)) {
+                partial.delete();
+                throw new IOException("Invalid MP4 header");
+            }
+            File target = fileFor(id);
+            synchronized (DISK_LOCK) {
+                if (target.isFile() && target.length() > 0) {
+                    partial.delete();
+                    return target;
+                }
+                if (target.isFile()) {
+                    target.delete();
+                }
+                if (!partial.renameTo(target)) {
+                    throw new IOException("Could not finish the download");
+                }
+            }
+            completed = true;
+            return target;
+        } finally {
+            if (!completed && cancelled.requested()) {
+                partial.delete();
+            }
+            synchronized (DISK_LOCK) {
+                ACTIVE_PARTIALS.remove(partial);
+            }
+        }
+    }
+
+    private void reserve(long incoming) throws IOException {
+        synchronized (DISK_LOCK) {
+            if (incoming > limit) {
+                throw new IOException("Video exceeds the cache limit");
+            }
+            File[] entries = directory.listFiles(VideoCache::isComplete);
+            if (entries == null) {
+                throw new IOException("Cache is unavailable");
+            }
+            Arrays.sort(entries, (first, second) -> {
+                int order = Long.compare(first.lastModified(), second.lastModified());
+                return order != 0 ? order : first.getName().compareTo(second.getName());
+            });
+            long size = 0;
+            for (File file : entries) {
+                size += file.length();
+            }
+            for (File file : entries) {
+                if (size + incoming <= limit) {
+                    return;
+                }
+                if (!file.getName().equals(pinned)) {
+                    long length = file.length();
+                    if (file.delete()) {
+                        size -= length;
+                    }
+                }
+            }
+            if (size + incoming > limit) {
+                throw new IOException("Insufficient cache space");
+            }
+        }
+    }
+
+    void removeIncomplete() {
+        synchronized (DISK_LOCK) {
+            File[] partials = directory.listFiles(VideoCache::isPartial);
+            if (partials != null) {
+                for (File partial : partials) {
+                    if (!ACTIVE_PARTIALS.contains(partial)) {
+                        partial.delete();
+                    }
+                }
+            }
+            File[] complete = directory.listFiles(VideoCache::isComplete);
+            if (complete != null) {
+                long cutoff = System.currentTimeMillis() - MAX_AGE_MS;
+                for (File file : complete) {
+                    if ((file.length() == 0 || file.lastModified() < cutoff)
+                            && !file.getName().equals(pinned)) {
+                        file.delete();
+                    }
+                }
+            }
+        }
+    }
+
+    static final class Stats {
+        final long bytes;
+        final int entries;
+        final long oldestAt;
+
+        Stats(long bytes, int entries, long oldestAt) {
+            this.bytes = bytes;
+            this.entries = entries;
+            this.oldestAt = oldestAt;
+        }
+    }
+
+    private HttpURLConnection open(String address, long offset) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        connection.setReadTimeout(READ_TIMEOUT_MS);
+        connection.setRequestProperty("Accept", "video/mp4, application/octet-stream");
+        connection.setRequestProperty("Accept-Encoding", "identity");
+        connection.setRequestProperty("Range", "bytes=" + offset + "-");
+        return connection;
+    }
+
+    private boolean isAddressAllowed(String id, String address) {
+        if (!ServerApi.isItemId(id) || address == null) {
+            return false;
+        }
+        try {
+            URI uri = URI.create(address);
+            URI baseUri = URI.create(base);
+            String basePath = baseUri.getPath() == null ? "" : baseUri.getPath();
+            String expected = basePath + "/api/video/" + id;
+            int leftPort = baseUri.getPort();
+            int rightPort = uri.getPort();
+            if (leftPort == -1) {
+                leftPort = "https".equalsIgnoreCase(baseUri.getScheme()) ? 443 : 80;
+            }
+            if (rightPort == -1) {
+                rightPort = "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+            }
+            return baseUri.getScheme() != null
+                && baseUri.getScheme().equalsIgnoreCase(uri.getScheme())
+                && baseUri.getHost() != null
+                && baseUri.getHost().equalsIgnoreCase(uri.getHost())
+                && leftPort == rightPort
+                && uri.getUserInfo() == null
+                && expected.equals(uri.getPath())
+                && uri.getQuery() == null
+                && uri.getFragment() == null;
+        } catch (IllegalArgumentException error) {
+            return false;
+        }
+    }
+
+    private static long contentRangeStart(HttpURLConnection connection) throws IOException {
+        String range = connection.getHeaderField("Content-Range");
+        if (range == null || !range.startsWith("bytes ")) {
+            throw new IOException("Missing content range");
+        }
+        int dash = range.indexOf('-', 6);
+        if (dash < 0) {
+            throw new IOException("Malformed content range");
+        }
+        try {
+            return Long.parseLong(range.substring(6, dash).trim());
+        } catch (NumberFormatException error) {
+            throw new IOException("Malformed content range", error);
+        }
+    }
+
+    private static long contentRangeTotal(HttpURLConnection connection) throws IOException {
+        String range = connection.getHeaderField("Content-Range");
+        int slash = range == null ? -1 : range.indexOf('/');
+        if (slash < 0 || slash == range.length() - 1 || "*".equals(range.substring(slash + 1))) {
+            return -1;
+        }
+        try {
+            return Long.parseLong(range.substring(slash + 1).trim());
+        } catch (NumberFormatException error) {
+            throw new IOException("Malformed content range", error);
+        }
+    }
+
+    private static long contentLength(HttpURLConnection connection) throws IOException {
+        String value = connection.getHeaderField("Content-Length");
+        if (value == null) {
+            return -1;
+        }
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException error) {
+            throw new IOException("Malformed content length", error);
+        }
+    }
+
+    private static boolean hasValidHeader(File file) {
+        if (file.length() < 8) {
+            return true;
+        }
+        try (InputStream input = new FileInputStream(file)) {
+            byte[] header = new byte[12];
+            int count = 0;
+            while (count < header.length) {
+                int read = input.read(header, count, header.length - count);
+                if (read < 0) {
+                    break;
+                }
+                count += read;
+            }
+            if (count >= 8 && header[4] == 'f' && header[5] == 't'
+                    && header[6] == 'y' && header[7] == 'p') {
+                return true; // MP4 / MOV
+            }
+            if (count >= 4 && (header[0] & 0xFF) == 0x1A && (header[1] & 0xFF) == 0x45
+                    && (header[2] & 0xFF) == 0xDF && (header[3] & 0xFF) == 0xA3) {
+                return true; // WebM / MKV
+            }
+            if (count >= 4 && header[0] == 'R' && header[1] == 'I'
+                    && header[2] == 'F' && header[3] == 'F') {
+                return true; // AVI
+            }
+            if (count >= 4 && header[0] == 'F' && header[1] == 'L'
+                    && header[2] == 'V' && header[3] == 'X') {
+                return true; // FLV
+            }
+            if (count >= 4 && (header[0] & 0xFF) == 0x00 && (header[1] & 0xFF) == 0x00
+                    && (header[2] & 0xFF) == 0x01) {
+                return true; // MPEG-PS
+            }
+            return count >= 1 && (header[0] & 0xFF) == 0x47; // MPEG-TS
+        } catch (IOException error) {
+            return false;
+        }
+    }
+
+    private static boolean isComplete(File file) {
+        String name = file.getName();
+        return name.endsWith(".mp4") && ServerApi.isItemId(
+            name.substring(0, name.length() - 4));
+    }
+
+    private static boolean isPartial(File file) {
+        String name = file.getName();
+        return name.endsWith(".part") && ServerApi.isItemId(
+            name.substring(0, name.length() - 5));
+    }
+
+    private File partialFor(String id) {
+        validateId(id);
+        return new File(directory, id + ".part");
+    }
+
+    private File fileFor(String id) {
+        validateId(id);
+        return new File(directory, id + ".mp4");
+    }
+
+    private static void validateId(String id) {
+        if (!ServerApi.isItemId(id)) {
+            throw new IllegalArgumentException("Invalid video ID");
+        }
+    }
+}

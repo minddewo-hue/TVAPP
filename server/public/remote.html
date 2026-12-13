@@ -1,0 +1,968 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0b1210">
+  <title>小小放映室 · 遥控器</title>
+  <style>
+    :root {
+      --ink: #0b1210;
+      --card: rgba(18, 29, 24, 0.88);
+      --line: rgba(241, 232, 205, 0.14);
+      --cream: #f4edda;
+      --muted: #a7b7ac;
+      --faint: #718078;
+      --amber: #f2c66d;
+      --amber-deep: #c9963d;
+      --teal: #79c9b5;
+      --red: #e07a63;
+      --serif: "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
+      --sans: "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body { height: 100%; }
+
+    body {
+      margin: 0;
+      overflow-x: hidden;
+      color: var(--cream);
+      font-family: var(--sans);
+      background:
+        radial-gradient(520px 360px at 10% -10%, rgba(242, 198, 109, 0.18), transparent 62%),
+        radial-gradient(460px 380px at 105% 8%, rgba(121, 201, 181, 0.14), transparent 60%),
+        linear-gradient(150deg, #0b1210 0%, #0e1713 48%, #09100e 100%);
+      background-attachment: fixed;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background-image:
+        linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+      background-size: 44px 44px;
+      mask-image: linear-gradient(to bottom, #000 0%, transparent 78%);
+      z-index: 0;
+    }
+
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    a { color: var(--amber); }
+
+    .shell {
+      position: relative;
+      z-index: 1;
+      width: min(560px, calc(100% - 28px));
+      margin: 0 auto;
+      padding: max(18px, env(safe-area-inset-top)) 0 40px;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+      animation: rise 0.5s ease both;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 40px;
+      height: 40px;
+      flex: 0 0 40px;
+      border-radius: 12px;
+      color: #1a1a12;
+      font-family: var(--serif);
+      font-size: 20px;
+      font-weight: 700;
+      background:
+        linear-gradient(145deg, rgba(255, 255, 255, 0.35), transparent 42%),
+        linear-gradient(135deg, var(--amber), var(--amber-deep));
+      box-shadow: 0 10px 26px rgba(201, 150, 61, 0.22);
+    }
+
+    h1 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    .eyebrow {
+      margin: 0 0 2px;
+      color: var(--teal);
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      flex: 0 0 auto;
+      padding: 7px 11px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: var(--muted);
+      background: rgba(11, 18, 16, 0.66);
+      font-size: 11px;
+      white-space: nowrap;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--faint);
+      box-shadow: 0 0 0 3px rgba(113, 128, 120, 0.14);
+    }
+
+    .pill.online { color: var(--teal); border-color: rgba(121, 201, 181, 0.34); }
+    .pill.online .dot { background: var(--teal); box-shadow: 0 0 0 3px rgba(121, 201, 181, 0.14); }
+
+    .card {
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      background: var(--card);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+      overflow: hidden;
+      backdrop-filter: blur(16px);
+      animation: rise 0.55s ease both;
+    }
+
+    .now {
+      padding: 20px;
+      margin-bottom: 14px;
+    }
+
+    .now-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+      color: var(--faint);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+    }
+
+    .now-state { color: var(--teal); letter-spacing: 0.08em; }
+    .now-state.paused { color: var(--amber); }
+    .now-state.offline { color: var(--faint); }
+
+    .device-picker {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      letter-spacing: 0;
+      text-transform: none;
+    }
+
+    .device-picker select {
+      max-width: 150px;
+      min-height: 28px;
+      padding: 0 8px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      color: var(--cream);
+      background: #101a16;
+      font-size: 11px;
+    }
+
+    .now-title {
+      margin: 0 0 16px;
+      min-height: 52px;
+      font-family: var(--serif);
+      font-size: 20px;
+      font-weight: 600;
+      line-height: 1.42;
+      letter-spacing: 0.015em;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .time-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 7px;
+      color: var(--muted);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      height: 22px;
+      margin: 0;
+      appearance: none;
+      background: transparent;
+    }
+
+    input[type="range"]::-webkit-slider-runnable-track {
+      height: 5px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--amber) 0 var(--fill, 0%), rgba(244, 237, 218, 0.16) var(--fill, 0%) 100%);
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      margin-top: -6.5px;
+      border: 2px solid #171b13;
+      border-radius: 50%;
+      background: var(--amber);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
+    }
+
+    input[type="range"]::-moz-range-track {
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(244, 237, 218, 0.16);
+    }
+
+    input[type="range"]::-moz-range-progress {
+      height: 5px;
+      border-radius: 999px;
+      background: var(--amber);
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      width: 16px;
+      height: 16px;
+      border: 2px solid #171b13;
+      border-radius: 50%;
+      background: var(--amber);
+    }
+
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 8px;
+      padding: 14px;
+      margin-bottom: 14px;
+      animation-delay: 0.05s;
+    }
+
+    .control {
+      min-width: 0;
+      min-height: 54px;
+      padding: 8px 4px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      color: var(--cream);
+      background: rgba(244, 237, 218, 0.045);
+      font-size: 13px;
+      transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .control:active { transform: scale(0.94); background: rgba(244, 237, 218, 0.1); }
+    .control:disabled { opacity: 0.42; transform: none; }
+
+    .control.primary {
+      color: #1a1a12;
+      border-color: transparent;
+      background:
+        linear-gradient(145deg, rgba(255, 255, 255, 0.32), transparent 44%),
+        linear-gradient(135deg, var(--amber), var(--amber-deep));
+      font-weight: 700;
+    }
+
+    .control.small { min-height: 44px; font-size: 12px; border-radius: 12px; }
+
+    .secondary {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      padding: 0 14px 14px;
+    }
+
+    .extra {
+      display: grid;
+      gap: 13px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+
+    .extra-block {
+      display: grid;
+      gap: 7px;
+    }
+
+    .extra-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .extra-title span {
+      color: var(--faint);
+      font-size: 10px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .segmented {
+      display: grid;
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(0, 1fr);
+      gap: 6px;
+    }
+
+    .segment {
+      min-width: 0;
+      min-height: 38px;
+      padding: 6px 4px;
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      color: var(--muted);
+      background: rgba(244, 237, 218, 0.035);
+      font-size: 11px;
+      transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+    }
+
+    .segment.active {
+      color: #1a1a12;
+      border-color: transparent;
+      background: linear-gradient(135deg, var(--amber), var(--amber-deep));
+      font-weight: 700;
+    }
+
+    .section {
+      margin: 22px 0 10px;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .section h2 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 17px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+    }
+
+    .section span { color: var(--faint); font-size: 11px; }
+
+    .search {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .default-keywords {
+      display: flex;
+      gap: 7px;
+      overflow-x: auto;
+      margin: -2px 0 12px;
+      padding-bottom: 3px;
+      scrollbar-width: none;
+    }
+
+    .default-keywords::-webkit-scrollbar { display: none; }
+
+    .default-keyword {
+      flex: 0 0 auto;
+      padding: 7px 12px;
+      border: 1px solid rgba(242, 198, 109, 0.24);
+      border-radius: 999px;
+      color: var(--amber);
+      background: rgba(242, 198, 109, 0.06);
+      font-size: 11px;
+      white-space: nowrap;
+    }
+
+    .default-keyword:active { transform: scale(0.96); }
+
+    .input {
+      min-width: 0;
+      flex: 1;
+      padding: 13px 15px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      color: var(--cream);
+      background: rgba(11, 18, 16, 0.58);
+      outline: none;
+    }
+
+    .input:focus { border-color: rgba(242, 198, 109, 0.5); }
+    .input::placeholder { color: var(--faint); }
+
+    .button {
+      padding: 12px 16px;
+      border: 1px solid transparent;
+      border-radius: 14px;
+      color: #1a1a12;
+      background:
+        linear-gradient(145deg, rgba(255, 255, 255, 0.32), transparent 44%),
+        linear-gradient(135deg, var(--amber), var(--amber-deep));
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+      transition: transform 0.14s ease, opacity 0.14s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .button:active { transform: scale(0.96); }
+    .button:disabled { opacity: 0.5; transform: none; }
+    .button.ghost {
+      color: var(--muted);
+      border-color: var(--line);
+      background: rgba(244, 237, 218, 0.04);
+      font-weight: 600;
+    }
+
+    .queue {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .queue-item {
+      display: grid;
+      grid-template-columns: 34px minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 13px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: rgba(18, 29, 24, 0.66);
+      text-align: left;
+      color: var(--cream);
+      transition: border-color 0.14s ease, background 0.14s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .queue-item.current {
+      border-color: rgba(242, 198, 109, 0.5);
+      background: rgba(242, 198, 109, 0.08);
+    }
+
+    .queue-index {
+      color: var(--faint);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .queue-item.current .queue-index { color: var(--amber); }
+
+    .queue-body {
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .queue-title {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 13px;
+    }
+
+    .queue-meta {
+      display: block;
+      margin-top: 3px;
+      color: var(--faint);
+      font-size: 10px;
+    }
+
+    .queue-play {
+      padding: 7px 11px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      color: var(--muted);
+      background: transparent;
+      font-size: 11px;
+    }
+
+    .queue-item.current .queue-play { color: var(--amber); border-color: rgba(242, 198, 109, 0.34); }
+
+    .empty {
+      padding: 28px 16px;
+      border: 1px dashed var(--line);
+      border-radius: 16px;
+      color: var(--faint);
+      font-size: 12px;
+      line-height: 1.8;
+      text-align: center;
+    }
+
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 24px;
+      color: var(--faint);
+      font-size: 11px;
+    }
+
+    .footer a { text-decoration: none; }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 26px;
+      transform: translate(-50%, 16px);
+      max-width: min(440px, calc(100% - 32px));
+      padding: 11px 16px;
+      border: 1px solid rgba(241, 232, 205, 0.26);
+      border-radius: 12px;
+      color: var(--cream);
+      background: rgba(9, 16, 14, 0.94);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
+      font-size: 12px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      z-index: 10;
+    }
+
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+    .toast.error { color: var(--red); }
+
+    @keyframes rise {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    @media (max-width: 380px) {
+      .control { font-size: 12px; }
+      .now-title { font-size: 18px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">映</div>
+        <div>
+          <p class="eyebrow">Family TV Remote</p>
+          <h1>小小放映室</h1>
+        </div>
+      </div>
+      <div id="connection" class="pill"><span class="dot"></span><span id="connectionText">连接中</span></div>
+    </header>
+
+    <section class="card now">
+      <div class="now-label">
+        <span>正在播放</span>
+        <label class="device-picker">设备
+          <select id="targetDevice"><option value="">自动</option></select>
+        </label>
+        <span id="nowState" class="now-state">读取中</span>
+      </div>
+      <h2 id="nowTitle" class="now-title">等待电视连接</h2>
+      <div class="time-row">
+        <span id="nowPosition">0:00</span>
+        <span id="nowDuration">0:00</span>
+      </div>
+      <input id="seekBar" type="range" min="0" max="1000" value="0" step="1" aria-label="播放进度">
+    </section>
+
+    <section class="card controls">
+      <button id="prevBtn" class="control small" type="button">上一个</button>
+      <button id="backBtn" class="control" type="button">-10秒</button>
+      <button id="playBtn" class="control primary" type="button">播放</button>
+      <button id="forwardBtn" class="control" type="button">+10秒</button>
+      <button id="nextBtn" class="control small" type="button">下一个</button>
+    </section>
+
+    <section class="card secondary">
+      <button id="volumeDownBtn" class="control small" type="button">音量 -</button>
+      <button id="volumeUpBtn" class="control small" type="button">音量 +</button>
+    </section>
+
+    <section class="card extra">
+      <div class="extra-block">
+        <div class="extra-title"><span>播放模式</span></div>
+        <div class="segmented" id="modeButtons">
+          <button class="segment" type="button" data-mode="0">顺序</button>
+          <button class="segment" type="button" data-mode="1">单条循环</button>
+          <button class="segment" type="button" data-mode="2">队列循环</button>
+        </div>
+      </div>
+      <div class="extra-block">
+        <div class="extra-title"><span>睡眠定时</span><span id="sleepState">关闭</span></div>
+        <div class="segmented" id="sleepButtons">
+          <button class="segment" type="button" data-sleep="0">关闭</button>
+          <button class="segment" type="button" data-sleep="15">15 分</button>
+          <button class="segment" type="button" data-sleep="30">30 分</button>
+          <button class="segment" type="button" data-sleep="60">60 分</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="section">
+      <h2>播放队列</h2>
+      <span id="queueCount">0 条</span>
+    </div>
+    <form id="searchForm" class="search">
+      <input id="keyword" class="input" type="search" placeholder="搜索并加入队列" autocomplete="off">
+      <button id="searchBtn" class="button" type="submit">搜索</button>
+    </form>
+    <div id="defaultKeywords" class="default-keywords" hidden></div>
+    <div id="queue" class="queue"><div class="empty">正在读取队列…</div></div>
+
+    <footer class="footer">
+      <span>电视和手机需在同一局域网</span>
+      <a href="/">打开管理页</a>
+    </footer>
+  </main>
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const $ = selector => document.querySelector(selector);
+
+    const app = {
+      state: null,
+      online: false,
+      playlist: [],
+      defaultKeywords: [],
+      devices: [],
+      deviceSignature: "",
+      deviceId: "",
+      busy: false,
+      toastTimer: 0,
+      seeking: false
+    };
+
+    try {
+      app.deviceId = new URLSearchParams(window.location.search).get("deviceId")
+        || window.localStorage.getItem("remoteDeviceId") || "";
+    } catch {
+      app.deviceId = "";
+    }
+
+    function toast(message, type = "") {
+      const node = $("#toast");
+      node.textContent = message;
+      node.className = "toast show " + type;
+      clearTimeout(app.toastTimer);
+      app.toastTimer = setTimeout(() => {
+        node.className = "toast " + type;
+      }, 2600);
+    }
+
+    async function api(path, options = {}) {
+      const response = await fetch(path, {
+        headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+        ...options
+      });
+      let body = null;
+      try {
+        body = await response.json();
+      } catch {
+        body = null;
+      }
+      if (!response.ok) {
+        const error = new Error((body && body.message) || ("请求失败 HTTP " + response.status));
+        error.code = body && body.error;
+        throw error;
+      }
+      return body || {};
+    }
+
+    function formatTime(seconds) {
+      const total = Math.max(0, Math.floor(Number(seconds) || 0));
+      const hours = Math.floor(total / 3600);
+      const minutes = Math.floor((total % 3600) / 60);
+      const secs = total % 60;
+      return hours > 0
+        ? hours + ":" + String(minutes).padStart(2, "0") + ":" + String(secs).padStart(2, "0")
+        : minutes + ":" + String(secs).padStart(2, "0");
+    }
+
+    function setConnection(online, text) {
+      const node = $("#connection");
+      node.className = "pill " + (online ? "online" : "");
+      $("#connectionText").textContent = text;
+    }
+
+    function updateDevices(devices) {
+      app.devices = Array.isArray(devices) ? devices : [];
+      const select = $("#targetDevice");
+      const signature = app.devices.map(device => device.id).join(",");
+      if (signature !== app.deviceSignature) {
+        app.deviceSignature = signature;
+        select.innerHTML = '<option value="">自动（第一台在线电视）</option>' +
+          app.devices.map(device =>
+            '<option value="' + escapeHtml(device.id) + '">' +
+              escapeHtml(device.name || "未命名电视") +
+              (device.online ? " · 在线" : " · 离线") +
+            "</option>"
+          ).join("");
+      }
+      if (app.deviceId && !app.devices.some(device => device.id === app.deviceId)) {
+        app.deviceId = "";
+      }
+      if (!app.deviceId && app.devices.length) {
+        const online = app.devices.find(device => device.online) || app.devices[0];
+        app.deviceId = online.id;
+      }
+      select.value = app.deviceId;
+    }
+
+    function renderNow() {
+      const state = app.state;
+      const online = app.online && state;
+      const stateNode = $("#nowState");
+      const titleNode = $("#nowTitle");
+      const playNode = $("#playBtn");
+
+      setConnection(online, online ? "电视在线" : "电视离线");
+
+      if (!online) {
+        stateNode.textContent = "未连接";
+        stateNode.className = "now-state offline";
+        titleNode.textContent = "等待电视连接";
+      } else {
+        stateNode.textContent = state.playing ? "正在播放" : "已暂停";
+        stateNode.className = "now-state " + (state.playing ? "" : "paused");
+        titleNode.textContent = state.title || "未选择视频";
+      }
+
+      const duration = Math.max(0, Number(state && state.duration) || 0);
+      const position = Math.max(0, Math.min(duration, Number(state && state.position) || 0));
+      $("#nowPosition").textContent = formatTime(position / 1000);
+      $("#nowDuration").textContent = formatTime(duration / 1000);
+
+      const bar = $("#seekBar");
+      if (!app.seeking) {
+        bar.max = duration > 0 ? duration : 1000;
+        bar.value = position;
+        bar.style.setProperty("--fill", duration > 0 ? (position / duration * 100).toFixed(2) + "%" : "0%");
+      }
+
+      playNode.textContent = online && state.playing ? "暂停" : "播放";
+      playNode.disabled = !online;
+      $("#prevBtn").disabled = !online;
+      $("#nextBtn").disabled = !online;
+      $("#backBtn").disabled = !online;
+      $("#forwardBtn").disabled = !online;
+      $("#volumeDownBtn").disabled = !online;
+      $("#volumeUpBtn").disabled = !online;
+      bar.disabled = !online || duration <= 0;
+
+      const mode = Math.max(0, Math.min(2, Number(state && state.mode) || 0));
+      document.querySelectorAll("[data-mode]").forEach(button => {
+        button.classList.toggle("active", Number(button.dataset.mode) === mode);
+      });
+      const sleepRemaining = Math.max(0, Number(state && state.sleepRemaining) || 0);
+      $("#sleepState").textContent = sleepRemaining > 0
+        ? "剩余 " + Math.ceil(sleepRemaining / 60) + " 分钟"
+        : "关闭";
+      document.querySelectorAll("[data-sleep]").forEach(button => {
+        const minutes = Number(button.dataset.sleep);
+        button.classList.toggle("active",
+          minutes === 0 ? sleepRemaining === 0
+            : sleepRemaining > (minutes - 1) * 60 && sleepRemaining <= minutes * 60);
+      });
+    }
+
+    function renderQueue() {
+      const node = $("#queue");
+      $("#queueCount").textContent = app.playlist.length + " 条";
+      if (!app.playlist.length) {
+        node.innerHTML = '<div class="empty">队列还是空的。<br>搜索一个关键词，或到管理页添加内容。</div>';
+        return;
+      }
+      node.innerHTML = app.playlist.map((item, index) => {
+        const current = app.state && item.id === app.state.id;
+        const percent = item.duration > 0 && item.position > 0
+          ? Math.round(item.position / (item.duration * 1000) * 100) : 0;
+        const meta = current
+          ? formatTime(item.duration) + " · 正在播放"
+          : formatTime(item.duration) + (percent > 0 ? " · 已看 " + percent + "%" : "");
+        return '<button class="queue-item' + (current ? " current" : "") + '" type="button" data-play="' +
+          escapeHtml(item.id) + '">' +
+          '<span class="queue-index">' + String(index + 1).padStart(2, "0") + "</span>" +
+          '<span class="queue-body">' +
+            '<span class="queue-title">' + escapeHtml(item.title || "未命名视频") + "</span>" +
+            '<span class="queue-meta">' + meta + "</span>" +
+          "</span>" +
+          '<span class="queue-play">播放</span>' +
+        "</button>";
+      }).join("");
+    }
+
+    function escapeHtml(value) {
+      return String(value == null ? "" : value).replace(/[&<>"']/g, char => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[char]));
+    }
+
+    function renderDefaultKeywords() {
+      const node = $("#defaultKeywords");
+      const words = app.defaultKeywords || [];
+      node.hidden = !words.length;
+      if (!words.length) {
+        node.innerHTML = "";
+        return;
+      }
+      node.innerHTML = words.map(word =>
+        '<button class="default-keyword" type="button" data-keyword="' +
+          escapeHtml(word) + '">' + escapeHtml(word) + "</button>"
+      ).join("");
+    }
+
+    async function loadTvState() {
+      try {
+        const query = app.deviceId
+          ? "?deviceId=" + encodeURIComponent(app.deviceId) : "";
+        const data = await api("/api/tv-state" + query);
+        updateDevices(data.devices);
+        app.state = data.state || null;
+        app.online = Boolean(data.online);
+        renderNow();
+        renderQueue();
+      } catch {
+        app.online = false;
+        renderNow();
+      }
+    }
+
+    async function loadPlaylist() {
+      try {
+        const query = app.deviceId
+          ? "?deviceId=" + encodeURIComponent(app.deviceId) : "";
+        const data = await api("/api/playlist" + query);
+        app.playlist = data.items || [];
+        app.defaultKeywords = data.defaultKeywords || [];
+        renderQueue();
+        renderDefaultKeywords();
+      } catch {
+        $("#queue").innerHTML = '<div class="empty">队列读取失败，请检查服务端。</div>';
+      }
+    }
+
+    async function send(action, extra = {}) {
+      if (app.busy) return;
+      app.busy = true;
+      const button = document.activeElement;
+      if (button && button.tagName === "BUTTON") button.disabled = true;
+      try {
+        await api("/api/command", {
+          method: "POST",
+          body: JSON.stringify({ action, deviceId: app.deviceId, ...extra })
+        });
+        toast("指令已发送");
+        setTimeout(loadTvState, 600);
+      } catch (error) {
+        toast(error.message || "指令发送失败", "error");
+      } finally {
+        app.busy = false;
+        if (button && button.tagName === "BUTTON") button.disabled = false;
+        setTimeout(loadTvState, 250);
+      }
+    }
+
+    $("#playBtn").addEventListener("click", () => send("toggle"));
+    $("#prevBtn").addEventListener("click", () => send("previous"));
+    $("#nextBtn").addEventListener("click", () => send("next"));
+    $("#backBtn").addEventListener("click", () => send("seek", { value: -10000 }));
+    $("#forwardBtn").addEventListener("click", () => send("seek", { value: 10000 }));
+    $("#volumeDownBtn").addEventListener("click", () => send("volumeDown"));
+    $("#volumeUpBtn").addEventListener("click", () => send("volumeUp"));
+    $("#modeButtons").addEventListener("click", event => {
+      const button = event.target.closest("[data-mode]");
+      if (button) send("setMode", { value: Number(button.dataset.mode) });
+    });
+    $("#sleepButtons").addEventListener("click", event => {
+      const button = event.target.closest("[data-sleep]");
+      if (button) send("setSleepTimer", { value: Number(button.dataset.sleep) });
+    });
+
+    $("#seekBar").addEventListener("pointerdown", () => { app.seeking = true; });
+    $("#seekBar").addEventListener("change", event => {
+      const target = Math.round(Number(event.target.value) || 0);
+      app.seeking = false;
+      send("seekTo", { value: target });
+    });
+
+    $("#queue").addEventListener("click", event => {
+      const button = event.target.closest("[data-play]");
+      if (button) send("playItem", { id: button.dataset.play });
+    });
+
+    $("#searchForm").addEventListener("submit", async event => {
+      event.preventDefault();
+      const keyword = $("#keyword").value.trim();
+      if (!keyword) {
+        toast("请输入关键词", "error");
+        return;
+      }
+      const button = $("#searchBtn");
+      button.disabled = true;
+      button.textContent = "搜索中";
+      try {
+        const data = await api("/api/search", {
+          method: "POST",
+          body: JSON.stringify({ keyword, add: true, deviceId: app.deviceId })
+        });
+        app.playlist = data.items || app.playlist;
+        renderQueue();
+        toast(data.added > 0 ? "已加入 " + data.added + " 条视频" : "没有新的可播放结果");
+        $("#keyword").value = "";
+      } catch (error) {
+        toast(error.message || "搜索失败", "error");
+      } finally {
+        button.disabled = false;
+        button.textContent = "搜索";
+      }
+    });
+
+    $("#defaultKeywords").addEventListener("click", event => {
+      const button = event.target.closest("[data-keyword]");
+      if (!button) return;
+      $("#keyword").value = button.dataset.keyword;
+      $("#searchForm").dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    });
+
+    loadTvState();
+    loadPlaylist();
+    $("#targetDevice").addEventListener("change", event => {
+      app.deviceId = event.target.value;
+      try {
+        window.localStorage.setItem("remoteDeviceId", app.deviceId);
+      } catch {}
+      loadTvState();
+      loadPlaylist();
+    });
+    setInterval(loadTvState, 2000);
+    setInterval(loadPlaylist, 8000);
+  </script>
+</body>
+</html>

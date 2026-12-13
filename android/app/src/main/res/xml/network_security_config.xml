@@ -1,0 +1,4 @@
+<network-security-config>
+    <!-- The TV talks to a user-configured LAN media server, usually plain HTTP. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

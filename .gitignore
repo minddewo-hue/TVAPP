@@ -1,0 +1,14 @@
+/build/
+/.idea/
+/local.properties
+/.desktop-profile/
+/server/cache/
+/server/data/
+/server/chrome-profile/
+/server/media/
+/server/.test-data/
+/server/.test-cache/
+/server/.test-chrome*/
+/server/*.log
+/server/node_modules/
+/server/.env
