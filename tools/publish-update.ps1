@@ -26,7 +26,7 @@ if ((Test-Path -LiteralPath $artifact) -and (Get-FileHash -LiteralPath $artifact
     throw 'This versionCode already exists with different bytes. Increase the versionCode before publishing.'
 }
 & java (Join-Path $PSScriptRoot 'SignUpdateManifest.java') $apk $code $version `
-    $keystore $keystoreAlias $keystorePassword "$manifest.next"
+    $keystore $keystoreAlias $keystorePassword "$manifest.next" com.familytv.player
 if ($LASTEXITCODE -ne 0) { throw 'Could not sign update manifest.' }
 if (!(Test-Path -LiteralPath $artifact)) { Copy-Item -LiteralPath $apk -Destination $artifact }
 Move-Item -LiteralPath "$manifest.next" -Destination $manifest -Force
