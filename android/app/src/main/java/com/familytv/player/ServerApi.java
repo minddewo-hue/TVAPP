@@ -778,13 +778,15 @@ final class ServerApi {
             throw new IllegalArgumentException("服务端地址格式不正确");
         }
         String host = uri.getHost();
+        boolean ipv4 = host.matches("\\d{1,3}(?:\\.\\d{1,3}){3}");
         boolean local = "localhost".equalsIgnoreCase(host) || "[::1]".equals(host)
             || host.matches("(?:127|10)\\.\\d+\\.\\d+\\.\\d+")
             || host.matches("(?:192\\.168|172\\.(?:1[6-9]|2\\d|3[01]))\\.\\d+\\.\\d+");
-        if (!local && !implicit && "http".equals(uri.getScheme())) {
-            throw new IllegalArgumentException("公网服务器请使用 HTTPS 地址");
+        if (!local && !ipv4 && !implicit && "http".equals(uri.getScheme())) {
+            throw new IllegalArgumentException("公网域名服务器请使用 HTTPS 地址");
         }
-        String normalized = (implicit && !local ? "https" : uri.getScheme()) + "://" + host
+        String scheme = implicit ? ((local || ipv4) ? "http" : "https") : uri.getScheme();
+        String normalized = scheme + "://" + host
             + (uri.getPort() > 0 ? ":" + uri.getPort() : "");
         String path = uri.getPath();
         if (path != null && !path.isEmpty() && !"/".equals(path)) {

@@ -29,7 +29,20 @@ if (!(Test-Path -LiteralPath $artifact)) { Copy-Item -LiteralPath $apk -Destinat
 Move-Item -LiteralPath "$manifest.next" -Destination $manifest -Force
 if (!$Deploy) { return }
 
-$sshTarget = 'analyzer@10.0.10.120'
+$localProps = @{}
+$localPropsFile = Join-Path $root 'local.properties'
+if (Test-Path -LiteralPath $localPropsFile) {
+    foreach ($line in (Get-Content -LiteralPath $localPropsFile -Encoding UTF8)) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
+        $idx = $trimmed.IndexOf('=')
+        if ($idx -gt 0) { $localProps[$trimmed.Substring(0, $idx).Trim()] = $trimmed.Substring($idx + 1).Trim() }
+    }
+}
+$relayUser = if ($env:TV_RELAY_USER) { $env:TV_RELAY_USER.Trim() } elseif ($localProps.ContainsKey('tv.relay.user')) { $localProps['tv.relay.user'] } else { '' }
+$relayHost = if ($env:TV_RELAY_HOST) { $env:TV_RELAY_HOST.Trim() } elseif ($localProps.ContainsKey('tv.relay.host')) { $localProps['tv.relay.host'] } else { '' }
+if (-not $relayUser -or -not $relayHost) { throw 'Set tv.relay.user and tv.relay.host in local.properties before using -Deploy.' }
+$sshTarget = "${relayUser}@${relayHost}"
 $remote = '/home/analyzer/work_space/rhzycode-transfer/updates/family-tv'
 $stage = "$remote/.incoming-$([guid]::NewGuid().ToString('N'))"
 & ssh -o BatchMode=yes $sshTarget "umask 022 && mkdir -p '$remote' && mkdir '$stage'"

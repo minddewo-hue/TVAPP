@@ -191,13 +191,49 @@
     if (overlay) overlay.hidden = true;
   }
 
+  const BASE_PREFIX = (window.location.pathname === '/tv' || window.location.pathname.startsWith('/tv/'))
+    ? '/tv'
+    : '';
+
+  function withBasePrefix(url) {
+    if (!BASE_PREFIX || typeof url !== 'string') return url;
+    if (url.startsWith('/') && !url.startsWith('//') && url !== BASE_PREFIX && !url.startsWith(BASE_PREFIX + '/')) {
+      return BASE_PREFIX + url;
+    }
+    return url;
+  }
+
+  function stripBasePrefix(url) {
+    if (BASE_PREFIX && typeof url === 'string' && url.startsWith(BASE_PREFIX + '/')) {
+      return url.slice(BASE_PREFIX.length);
+    }
+    return url;
+  }
+
   function requestUrl(input) {
     if (typeof input === 'string') return input;
     return input && input.url ? input.url : '';
   }
 
+  function rewriteInput(input) {
+    if (!BASE_PREFIX) return input;
+    if (typeof input === 'string') return withBasePrefix(input);
+    if (typeof Request !== 'undefined' && input instanceof Request) {
+      try {
+        const parsed = new URL(input.url, window.location.origin);
+        if (parsed.origin === window.location.origin) {
+          const rewritten = withBasePrefix(parsed.pathname) + parsed.search + parsed.hash;
+          if (rewritten !== parsed.pathname + parsed.search + parsed.hash) {
+            return new Request(rewritten, input);
+          }
+        }
+      } catch {}
+    }
+    return input;
+  }
+
   function withAdminToken(input, init) {
-    const url = requestUrl(input);
+    const url = stripBasePrefix(requestUrl(input));
     const token = readToken();
     if (!token || !url.startsWith('/api/')) {
       return { input, init };
@@ -215,8 +251,9 @@
   }
 
   window.fetch = async function (input, init) {
-    const url = requestUrl(input);
-    const wrapped = withAdminToken(input, init);
+    const targetInput = rewriteInput(input);
+    const url = stripBasePrefix(requestUrl(targetInput));
+    const wrapped = withAdminToken(targetInput, init);
     const response = await nativeFetch(wrapped.input, wrapped.init);
     if (response.status === 401 && url.startsWith('/api/')) {
       showLogin(readToken()
@@ -225,6 +262,25 @@
     }
     return response;
   };
+
+  if (BASE_PREFIX && typeof window.EventSource === 'function') {
+    const NativeEventSource = window.EventSource;
+    window.EventSource = function (url, config) {
+      return new NativeEventSource(withBasePrefix(url), config);
+    };
+    window.EventSource.prototype = NativeEventSource.prototype;
+  }
+
+  if (BASE_PREFIX) {
+    document.addEventListener('click', (event) => {
+      const anchor = event.target && event.target.closest ? event.target.closest('a[href]') : null;
+      if (!anchor) return;
+      const href = anchor.getAttribute('href');
+      if (href && href.startsWith('/') && !href.startsWith('//') && href !== BASE_PREFIX && !href.startsWith(BASE_PREFIX + '/')) {
+        anchor.setAttribute('href', BASE_PREFIX + href);
+      }
+    }, true);
+  }
 
   async function checkAuth() {
     try {

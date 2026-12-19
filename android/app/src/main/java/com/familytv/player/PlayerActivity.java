@@ -91,7 +91,7 @@ public final class PlayerActivity extends Activity {
     private static final String TAG = "FamilyTvPlayer";
     private static final String PREFS = KioskState.PREFS;
     private static final String SERVER_ADDRESS = "server_address";
-    private static final String DEFAULT_SERVER = "http://192.168.2.53:8787";
+    private static final String DEFAULT_SERVER = BuildConfig.DEFAULT_SERVER_URL;
     private static final String DEVICE_ID = "device_id";
     private static final String PLAYBACK_SPEED = "playback_speed";
     private static final String DEVICE_NAME = "device_name";
@@ -438,8 +438,15 @@ public final class PlayerActivity extends Activity {
         subtitlesEnabled = prefs.getBoolean(SUBTITLES_ENABLED, true);
         mutePlayback = prefs.getBoolean(MUTE_PLAYBACK, false);
         dailyGoalDayStart = dayStartMillis();
-        String address = prefs.getString(SERVER_ADDRESS, getPackageName().endsWith(".preview")
-            ? "http://127.0.0.1:18788" : DEFAULT_SERVER);
+        String address;
+        if (getPackageName().endsWith(".preview")) {
+            address = prefs.getString(SERVER_ADDRESS, "http://127.0.0.1:18788");
+        } else if (BuildConfig.FORCE_DEFAULT_SERVER) {
+            address = DEFAULT_SERVER;
+            prefs.edit().putString(SERVER_ADDRESS, DEFAULT_SERVER).apply();
+        } else {
+            address = prefs.getString(SERVER_ADDRESS, DEFAULT_SERVER);
+        }
         if (getPackageName().endsWith(".test") && getIntent().getBooleanExtra("smoke", false)) {
             address = "http://127.0.0.1:18787";
             mutePlayback = true;

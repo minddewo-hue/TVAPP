@@ -1,0 +1,5 @@
+# Copy this file to local.properties (which is gitignored) and fill in your own values.
+tv.server.url=http://YOUR_PUBLIC_HOST:8000/tv
+tv.update.origin=http://YOUR_PUBLIC_HOST:8000
+tv.relay.host=YOUR_RELAY_LAN_IP
+tv.relay.user=YOUR_SSH_USER

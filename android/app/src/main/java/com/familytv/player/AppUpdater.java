@@ -30,7 +30,7 @@ import java.util.concurrent.Executors;
 @SuppressWarnings("deprecation")
 final class AppUpdater {
     private static final String TAG = "FamilyTvUpdate";
-    private static final String ORIGIN = "http://218.201.210.211:8000";
+    private static final String ORIGIN = BuildConfig.UPDATE_ORIGIN;
     private static final String ROOT = "/updates/family-tv/";
     private static final long MAX_APK = 50L * 1024 * 1024;
     private static final Executor WORKER = Executors.newSingleThreadExecutor();
@@ -48,7 +48,7 @@ final class AppUpdater {
     }
 
     void check(boolean manual) {
-        if (closed || busy || waitingForPermission || installReady || (prompt != null && prompt.isShowing())) {
+        if (ORIGIN.isEmpty() || closed || busy || waitingForPermission || installReady || (prompt != null && prompt.isShowing())) {
             return;
         }
         busy = true;

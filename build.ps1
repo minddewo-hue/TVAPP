@@ -86,6 +86,43 @@ $keystore = Join-Path $androidUser 'debug.keystore'
 
 try {
     New-Item -ItemType Directory -Force -Path $build, $generated, $classes, $dex | Out-Null
+
+    # Load local-only deployment properties (gitignored local.properties)
+    $localProps = @{}
+    $localPropsFile = Join-Path $PSScriptRoot 'local.properties'
+    if (Test-Path -LiteralPath $localPropsFile) {
+        foreach ($line in (Get-Content -LiteralPath $localPropsFile -Encoding UTF8)) {
+            $trimmed = $line.Trim()
+            if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
+            $idx = $trimmed.IndexOf('=')
+            if ($idx -gt 0) {
+                $k = $trimmed.Substring(0, $idx).Trim()
+                $v = $trimmed.Substring($idx + 1).Trim()
+                $localProps[$k] = $v
+            }
+        }
+    }
+    $configuredServerUrl = if ($env:TV_SERVER_URL) { $env:TV_SERVER_URL.Trim() } elseif ($localProps.ContainsKey('tv.server.url')) { $localProps['tv.server.url'] } else { '' }
+    $defaultServerUrl = if ($configuredServerUrl) { $configuredServerUrl } else { 'http://192.168.1.100:8787' }
+    $forceDefaultServer = if ($configuredServerUrl) { 'true' } else { 'false' }
+    $updateOrigin = if ($env:TV_UPDATE_ORIGIN) { $env:TV_UPDATE_ORIGIN.Trim() } elseif ($localProps.ContainsKey('tv.update.origin')) { $localProps['tv.update.origin'] } else { '' }
+    $escapeJava = { param([string]$s) $s.Replace('\', '\\').Replace('"', '\"') }
+    $buildConfigDir = Join-Path $generated 'com/familytv/player'
+    New-Item -ItemType Directory -Force -Path $buildConfigDir | Out-Null
+    $buildConfigCode = @"
+package com.familytv.player;
+
+final class BuildConfig {
+    static final String DEFAULT_SERVER_URL = "$(& $escapeJava $defaultServerUrl)";
+    static final boolean FORCE_DEFAULT_SERVER = $forceDefaultServer;
+    static final String UPDATE_ORIGIN = "$(& $escapeJava $updateOrigin)";
+}
+"@
+    [IO.File]::WriteAllText(
+        (Join-Path $buildConfigDir 'BuildConfig.java'),
+        $buildConfigCode,
+        (New-Object Text.UTF8Encoding($false)))
+
     Invoke-Checked (Join-Path $sdkTools 'aapt2.exe') @(
         'compile', '--dir', (Join-Path $main 'res'), '-o', $resources)
     Invoke-Checked (Join-Path $sdkTools 'aapt2.exe') (@(
