@@ -106,6 +106,13 @@ try {
     $defaultServerUrl = if ($configuredServerUrl) { $configuredServerUrl } else { 'http://192.168.1.100:8787' }
     $forceDefaultServer = if ($configuredServerUrl) { 'true' } else { 'false' }
     $updateOrigin = if ($env:TV_UPDATE_ORIGIN) { $env:TV_UPDATE_ORIGIN.Trim() } elseif ($localProps.ContainsKey('tv.update.origin')) { $localProps['tv.update.origin'] } else { '' }
+    $customKeystore = if ($env:TV_KEYSTORE) { $env:TV_KEYSTORE.Trim() } elseif ($localProps.ContainsKey('tv.keystore')) { $localProps['tv.keystore'] } else { '' }
+    $keyAlias = if ($env:TV_KEY_ALIAS) { $env:TV_KEY_ALIAS.Trim() } elseif ($localProps.ContainsKey('tv.key.alias')) { $localProps['tv.key.alias'] } else { 'androiddebugkey' }
+    $storePass = if ($env:TV_STORE_PASS) { $env:TV_STORE_PASS } elseif ($localProps.ContainsKey('tv.store.pass')) { $localProps['tv.store.pass'] } else { 'android' }
+    $keyPass = if ($env:TV_KEY_PASS) { $env:TV_KEY_PASS } elseif ($localProps.ContainsKey('tv.key.pass')) { $localProps['tv.key.pass'] } else { $storePass }
+    if ($customKeystore) {
+        $keystore = $customKeystore
+    }
     $escapeJava = { param([string]$s) $s.Replace('\', '\\').Replace('"', '\"') }
     $buildConfigDir = Join-Path $generated 'com/familytv/player'
     New-Item -ItemType Directory -Force -Path $buildConfigDir | Out-Null
@@ -143,7 +150,11 @@ final class BuildConfig {
         Pop-Location
     }
     Invoke-Checked (Join-Path $sdkTools 'zipalign.exe') @('-f', '4', $unsigned, $aligned)
-    if (-not (Test-Path -LiteralPath $keystore)) {
+    if ($customKeystore) {
+        if (-not (Test-Path -LiteralPath $keystore)) {
+            throw "Configured release keystore not found: $keystore"
+        }
+    } elseif (-not (Test-Path -LiteralPath $keystore)) {
         New-Item -ItemType Directory -Force -Path $androidUser | Out-Null
         Invoke-Checked 'keytool' @('-genkeypair', '-keystore', $keystore, '-storepass', 'android',
             '-alias', 'androiddebugkey', '-keypass', 'android', '-dname', 'CN=Android Debug,O=Android,C=US',
@@ -151,7 +162,7 @@ final class BuildConfig {
     }
     $signed = Join-Path $working 'signed.apk'
     Invoke-Checked (Join-Path $sdkTools 'apksigner.bat') @('sign', '--ks', $keystore,
-        '--ks-key-alias', 'androiddebugkey', '--ks-pass', 'pass:android', '--key-pass', 'pass:android',
+        '--ks-key-alias', $keyAlias, '--ks-pass', "pass:$storePass", '--key-pass', "pass:$keyPass",
         '--out', $signed, $aligned)
     Invoke-Checked (Join-Path $sdkTools 'apksigner.bat') @('verify', $signed)
     Copy-Item -LiteralPath $signed -Destination $apk

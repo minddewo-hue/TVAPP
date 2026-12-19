@@ -79,19 +79,33 @@ final class AppUpdater {
         busy = true;
         WORKER.execute(() -> {
             Release release = null;
-            boolean failed = false;
+            String failDetail = null;
             try {
                 release = readRelease(origin);
+            } catch (InvalidUpdate error) {
+                failDetail = error.getMessage();
+                Log.w(TAG, "Update check invalid: " + failDetail);
             } catch (Exception error) {
-                failed = true;
+                failDetail = error.getMessage();
+                Log.w(TAG, "Update check failed", error);
             }
             Release result = release;
-            boolean error = failed;
+            String errorDetail = failDetail;
             activity.runOnUiThread(() -> {
                 busy = false;
                 if (closed) return;
                 if (result == null) {
-                    if (manual) toast(error ? R.string.update_check_failed : R.string.update_current);
+                    if (manual) {
+                        if (errorDetail != null && !errorDetail.trim().isEmpty()) {
+                            Toast.makeText(activity,
+                                activity.getString(R.string.update_check_failed) + " (" + errorDetail + ")",
+                                Toast.LENGTH_LONG).show();
+                        } else if (errorDetail != null) {
+                            toast(R.string.update_check_failed);
+                        } else {
+                            toast(R.string.update_current);
+                        }
+                    }
                 } else if (manual || result.versionCode > promptedVersionCode) {
                     if (activity.hasWindowFocus()) offer(result);
                     else pendingRelease = result;
@@ -140,7 +154,7 @@ final class AppUpdater {
                 .setNegativeButton(R.string.update_later, null)
                 .setPositiveButton(R.string.update_install, (dialog, which) -> {
                     dialog.dismiss();
-                    activity.runWithParentAccess(() -> download(release));
+                    download(release);
                 })
                 .show();
     }
@@ -240,7 +254,7 @@ final class AppUpdater {
                     new ByteArrayInputStream(signer(installed))).getPublicKey());
             signature.update(release.payload(activity.getPackageName()).getBytes(StandardCharsets.UTF_8));
             if (!signature.verify(Base64.decode(json.getString("signature"), Base64.NO_WRAP))) {
-                throw new IOException("Invalid release signature");
+                throw new InvalidUpdate("签名证书不一致，请先卸载旧版再安装新版");
             }
             return release.versionCode > installed.versionCode ? release : null;
         } finally {

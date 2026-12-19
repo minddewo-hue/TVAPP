@@ -21,8 +21,14 @@ final class SignUpdateManifest {
         long size = Files.size(apk);
         String sha256 = HexFormat.of().formatHex(
                 MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(apk)));
-        KeyStore keys = KeyStore.getInstance(Path.of(args[3]).toFile(), "android".toCharArray());
-        PrivateKey key = (PrivateKey) keys.getKey("androiddebugkey", "android".toCharArray());
+        String alias = System.getenv("TV_KEY_ALIAS");
+        if (alias == null || alias.isBlank()) alias = "androiddebugkey";
+        String storePass = System.getenv("TV_STORE_PASS");
+        if (storePass == null || storePass.isEmpty()) storePass = "android";
+        String keyPass = System.getenv("TV_KEY_PASS");
+        if (keyPass == null || keyPass.isEmpty()) keyPass = storePass;
+        KeyStore keys = KeyStore.getInstance(Path.of(args[3]).toFile(), storePass.toCharArray());
+        PrivateKey key = (PrivateKey) keys.getKey(alias, keyPass.toCharArray());
         Signature signature = Signature.getInstance("SHA256withRSA");
         signature.initSign(key);
         String payload = packageName + "\n" + versionCode + "\n" + versionName
