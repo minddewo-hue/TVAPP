@@ -62,7 +62,7 @@ final class ChallengeDialog {
         root.addView(actionTipView);
 
         Button skipOrFinish = new Button(ctx);
-        skipOrFinish.setText("跳过，继续播放 (20s)");
+        skipOrFinish.setText("跳过，继续播放 (60s)");
         skipOrFinish.setTextColor(0xFFFFFFFF);
         tvFocus(skipOrFinish, 0xFF343E52);
         LinearLayout.LayoutParams finishLp = new LinearLayout.LayoutParams(dp(ctx, 210), dp(ctx, 44));
@@ -74,7 +74,7 @@ final class ChallengeDialog {
         final Handler handler = new Handler(Looper.getMainLooper());
         final boolean[] completed = {false};
         final boolean[] answered = {false};
-        final int[] countdown = {20};
+        final int[] countdown = {60};
         final Runnable finishOnce = () -> {
             if (completed[0]) return;
             completed[0] = true;
