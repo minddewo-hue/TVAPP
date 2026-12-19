@@ -81,8 +81,9 @@ $dex = Join-Path $working 'dex'
 $resources = Join-Path $working 'resources.zip'
 $unsigned = Join-Path $working 'unsigned.apk'
 $aligned = Join-Path $working 'aligned.apk'
-$androidUser = Join-Path $env:USERPROFILE '.android'
-$keystore = Join-Path $androidUser 'debug.keystore'
+$keystore = Join-Path $PSScriptRoot 'app-secrets/zerone-release.jks'
+$keystorePassword = 'ebTzX9GQDBBRJTVopA2zfPV2KNpkhjUL'
+$keystoreAlias = 'zerone-release'
 
 try {
     New-Item -ItemType Directory -Force -Path $build, $generated, $classes, $dex | Out-Null
@@ -143,15 +144,11 @@ final class BuildConfig {
         Pop-Location
     }
     Invoke-Checked (Join-Path $sdkTools 'zipalign.exe') @('-f', '4', $unsigned, $aligned)
-    if (-not (Test-Path -LiteralPath $keystore)) {
-        New-Item -ItemType Directory -Force -Path $androidUser | Out-Null
-        Invoke-Checked 'keytool' @('-genkeypair', '-keystore', $keystore, '-storepass', 'android',
-            '-alias', 'androiddebugkey', '-keypass', 'android', '-dname', 'CN=Android Debug,O=Android,C=US',
-            '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000')
-    }
+    if (-not (Test-Path -LiteralPath $keystore)) { throw "Release keystore missing: $keystore" }
     $signed = Join-Path $working 'signed.apk'
     Invoke-Checked (Join-Path $sdkTools 'apksigner.bat') @('sign', '--ks', $keystore,
-        '--ks-key-alias', 'androiddebugkey', '--ks-pass', 'pass:android', '--key-pass', 'pass:android',
+        '--ks-key-alias', $keystoreAlias, '--ks-pass', "pass:$keystorePassword",
+        '--key-pass', "pass:$keystorePassword",
         '--out', $signed, $aligned)
     Invoke-Checked (Join-Path $sdkTools 'apksigner.bat') @('verify', $signed)
     Copy-Item -LiteralPath $signed -Destination $apk

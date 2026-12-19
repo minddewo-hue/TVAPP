@@ -4,6 +4,7 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -171,16 +172,21 @@ final class AppUpdater {
             }
             installReady = false;
             Uri updateUri = UpdateFileProvider.uri(activity);
+            activity.unlockForSystemFlow();
+            toast(R.string.update_installing);
+            if (commitSession()) {
+                Log.i(TAG, "Committed package session for update");
+                return;
+            }
+            Log.w(TAG, "Package session rejected; falling back to system installer");
             Intent install = new Intent(Intent.ACTION_INSTALL_PACKAGE);
             install.setDataAndType(updateUri, UpdateFileProvider.MIME);
             install.setClipData(ClipData.newRawUri("Family TV update", updateUri));
             install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             try {
-                activity.unlockForSystemFlow();
                 activity.startActivity(install);
             } catch (android.content.ActivityNotFoundException unavailable) {
                 install.setAction(Intent.ACTION_VIEW);
-                activity.unlockForSystemFlow();
                 activity.startActivity(install);
             }
         } catch (RuntimeException error) {
@@ -188,6 +194,67 @@ final class AppUpdater {
             installReady = false;
             Log.w(TAG, "Could not open system installer", error);
             showError(R.string.update_installer_failed);
+        }
+    }
+
+    /**
+     * Installs the staged APK through the headless {@link PackageInstaller} session API.
+     *
+     * <p>This bypasses {@code PackageInstallerActivity} entirely. On Skyworth TVs that
+     * activity runs a whitelist check (CooCaaWhiteList) and shows "go to the app store"
+     * for apps that are not whitelisted, so the session API is the reliable path. Falls
+     * back to the intent flow when the session cannot be created or committed.
+     */
+    private boolean commitSession() {
+        try {
+            PackageInstaller installer = activity.getPackageManager().getPackageInstaller();
+            PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                    PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setInstallReason(PackageManager.INSTALL_REASON_UNKNOWN);
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+            int sessionId = installer.createSession(params);
+            PackageInstaller.Session session = installer.openSession(sessionId);
+            File staged = UpdateFileProvider.apk(activity.getCacheDir());
+            try (java.io.OutputStream output = session.openWrite("family-tv.apk", 0, staged.length());
+                    java.io.InputStream input = new java.io.FileInputStream(staged)) {
+                byte[] buffer = new byte[16384];
+                for (int count; (count = input.read(buffer)) != -1;) {
+                    output.write(buffer, 0, count);
+                }
+                session.fsync(output);
+            }
+            session.commit(pendingStatusIntent(sessionId));
+            session.close();
+            Log.i(TAG, "Package session " + sessionId + " committed");
+            return true;
+        } catch (Exception error) {
+            Log.w(TAG, "Package session install failed", error);
+            return false;
+        }
+    }
+
+    private android.content.IntentSender pendingStatusIntent(int sessionId) {
+        Intent status = new Intent("com.familytv.player.UPDATE_INSTALLED");
+        status.setPackage(activity.getPackageName());
+        status.putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId);
+        int flags = Build.VERSION.SDK_INT >= 23
+                ? android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE
+                : android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+        return android.app.PendingIntent.getBroadcast(activity, sessionId, status, flags).getIntentSender();
+    }
+
+    /** Receives the commit result of the headless package session. */
+    static final class InstallStatusReceiver extends android.content.BroadcastReceiver {
+        @Override
+        public void onReceive(android.content.Context context, Intent intent) {
+            int status = intent == null ? PackageInstaller.STATUS_FAILURE
+                    : intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            if (status == PackageInstaller.STATUS_SUCCESS) {
+                Toast.makeText(context, R.string.update_installed, Toast.LENGTH_LONG).show();
+            } else {
+                Log.w("FamilyTvUpdate", "Install status " + status + ": "
+                        + (intent == null ? "" : intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)));
+            }
         }
     }
 

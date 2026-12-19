@@ -20,8 +20,9 @@ final class SignUpdateManifest {
         long size = Files.size(apk);
         String sha256 = HexFormat.of().formatHex(
                 MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(apk)));
-        KeyStore keys = KeyStore.getInstance(Path.of(args[3]).toFile(), "android".toCharArray());
-        PrivateKey key = (PrivateKey) keys.getKey("androiddebugkey", "android".toCharArray());
+        char[] password = args[5].toCharArray();
+        KeyStore keys = KeyStore.getInstance(Path.of(args[3]).toFile(), password);
+        PrivateKey key = (PrivateKey) keys.getKey(args[4], password);
         Signature signature = Signature.getInstance("SHA256withRSA");
         signature.initSign(key);
         String payload = "com.familytv.player\n" + versionCode + "\n" + versionName
@@ -31,6 +32,6 @@ final class SignUpdateManifest {
         String manifest = String.format(
                 "{\"versionCode\":%d,\"versionName\":\"%s\",\"size\":%d,\"sha256\":\"%s\",\"signature\":\"%s\"}%n",
                 versionCode, versionName, size, sha256, encoded);
-        Files.writeString(Path.of(args[4]), manifest, StandardCharsets.UTF_8);
+        Files.writeString(Path.of(args[6]), manifest, StandardCharsets.UTF_8);
     }
 }

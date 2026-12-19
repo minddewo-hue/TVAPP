@@ -7,6 +7,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $apk = Join-Path $root 'build/family-tv.apk'
+$keystore = Join-Path $root 'app-secrets/zerone-release.jks'
+$keystorePassword = 'ebTzX9GQDBBRJTVopA2zfPV2KNpkhjUL'
+$keystoreAlias = 'zerone-release'
 $badging = (& (Join-Path $Sdk 'build-tools/35.0.0/aapt2.exe') dump badging $apk) -join "`n"
 if ($LASTEXITCODE -ne 0 -or $badging -notmatch "package: name='com\.familytv\.player' versionCode='([0-9]+)' versionName='([0-9.]+)'") {
     throw 'Could not read TVAPP release version.'
@@ -23,7 +26,7 @@ if ((Test-Path -LiteralPath $artifact) -and (Get-FileHash -LiteralPath $artifact
     throw 'This versionCode already exists with different bytes. Increase the versionCode before publishing.'
 }
 & java (Join-Path $PSScriptRoot 'SignUpdateManifest.java') $apk $code $version `
-    (Join-Path $env:USERPROFILE '.android/debug.keystore') "$manifest.next"
+    $keystore $keystoreAlias $keystorePassword "$manifest.next"
 if ($LASTEXITCODE -ne 0) { throw 'Could not sign update manifest.' }
 if (!(Test-Path -LiteralPath $artifact)) { Copy-Item -LiteralPath $apk -Destination $artifact }
 Move-Item -LiteralPath "$manifest.next" -Destination $manifest -Force

@@ -188,6 +188,8 @@
     <string name="update_installer_failed">无法打开系统安装器。请检查安装未知应用权限，或用 U 盘安装</string>
     <string name="update_permission">请允许此应用安装更新</string>
     <string name="update_locked">请先退出系统锁定再安装更新</string>
+    <string name="update_installing">正在安装更新</string>
+    <string name="update_installed">更新安装完成</string>
     <string name="crash_log">崩溃日志</string>
     <string name="crash_none">没有崩溃记录</string>
     <string name="crash_upload">上传日志</string>
