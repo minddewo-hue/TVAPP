@@ -3,3 +3,7 @@ tv.server.url=http://YOUR_PUBLIC_HOST:8000/tv
 tv.update.origin=http://YOUR_PUBLIC_HOST:8000
 tv.relay.host=YOUR_RELAY_LAN_IP
 tv.relay.user=YOUR_SSH_USER
+tv.keystore=PATH_TO_YOUR_RELEASE_KEYSTORE.jks
+tv.key.alias=YOUR_KEY_ALIAS
+tv.store.pass=YOUR_STORE_PASSWORD
+tv.key.pass=YOUR_KEY_PASSWORD

@@ -3388,53 +3388,208 @@ public final class PlayerActivity extends Activity {
     }
 
     private void openMenu() {
-        String[] labels = {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(24), dp(20), dp(24), dp(20));
+        GradientDrawable rootBg = new GradientDrawable();
+        rootBg.setColor(0xFF101924);
+        rootBg.setCornerRadius(dp(18));
+        rootBg.setStroke(dp(1), 0x33FFFFFF);
+        root.setBackground(rootBg);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(4), 0, dp(4), dp(14));
+
+        TextView heading = new TextView(this);
+        heading.setText(R.string.menu_title);
+        heading.setTextColor(0xFFF3F7F5);
+        heading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        header.addView(heading, new LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        String ver = appVersion();
+        if (!ver.isEmpty()) {
+            TextView verText = new TextView(this);
+            verText.setText("v" + ver);
+            verText.setTextColor(0xFF8EA5A0);
+            verText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            header.addView(verText);
+        }
+        root.addView(header);
+
+        final android.view.View[] firstFocusable = { null };
+        final Runnable[] dismissRef = { null };
+
+        addMenuSectionTitle(root, "节目与发现");
+        addMenuGrid(root, new String[] {
             getString(R.string.home),
             getString(R.string.search),
-            getString(R.string.queue),
             getString(R.string.cover_wall),
+            getString(R.string.queue),
             getString(R.string.continue_watching),
-            getString(R.string.watch_report),
-            getString(R.string.playback_settings),
-            getString(R.string.reload_queue),
-            getString(R.string.recommend_now),
-            getString(R.string.parent_settings),
             "收藏与反馈",
-            prefs.getBoolean("homeV2",true) ? "切换到经典首页" : "切换到新版首页"
-        };
+            getString(R.string.recommend_now),
+            getString(R.string.reload_queue),
+            getString(R.string.watch_report)
+        }, new Runnable[] {
+            this::openKidsHome,
+            this::openSearch,
+            this::openCoverWall,
+            this::openQueue,
+            this::openHistory,
+            () -> rateItem(currentId != null ? currentId
+                : playlist.isEmpty() ? null : playlist.get(0).id),
+            () -> requestRecommendation("manual", true),
+            this::refreshPlaylist,
+            this::openReport
+        }, firstFocusable, dismissRef);
+
+        addMenuSectionTitle(root, "设置与维护");
+        addMenuGrid(root, new String[] {
+            getString(R.string.playback_settings),
+            getString(R.string.settings),
+            getString(R.string.update_check),
+            getString(R.string.device_lock),
+            getString(R.string.remove_current),
+            getString(R.string.parent_change_pin),
+            prefs.getBoolean("homeV2", true) ? "经典首页" : "新版首页",
+            getString(R.string.crash_log)
+        }, new Runnable[] {
+            this::openPlaybackSettings,
+            this::openSettings,
+            () -> { if (updater != null) updater.check(true); },
+            this::openDeviceLock,
+            this::confirmRemoveCurrent,
+            this::openChangeParentPin,
+            () -> {
+                prefs.edit().putBoolean("homeV2", !prefs.getBoolean("homeV2", true)).apply();
+                openKidsHome();
+            },
+            this::openCrashLog
+        }, firstFocusable, dismissRef);
+
+        TextView exitButton = createMenuCard(
+            getString(R.string.parent_exit_player) + "（需家长密码）",
+            true,
+            () -> {
+                if (dismissRef[0] != null) dismissRef[0].run();
+                handler.post(() -> askParentPin(this::confirmExitToTvHome));
+            });
+        LinearLayout.LayoutParams exitLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        exitLp.topMargin = dp(16);
+        root.addView(exitButton, exitLp);
+
+        scroll.addView(root, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+
         menuDialog = new AlertDialog.Builder(this)
-            .setTitle(R.string.menu_title)
-            .setItems(labels, (dialog, which) -> {
-                dialog.dismiss();
-                handler.post(() -> {
-                    switch (which) {
-                        case 0: openKidsHome(); break;
-                        case 1: openSearch(); break;
-                        case 2: openQueue(); break;
-                        case 3: openCoverWall(); break;
-                        case 4: openHistory(); break;
-                        case 5: openReport(); break;
-                        case 6: openPlaybackSettings(); break;
-                        case 7: refreshPlaylist(); break;
-                        case 8: requestRecommendation("manual", true); break;
-                        case 9: openParentGate(); break;
-                        case 10: rateItem(currentId != null ? currentId :
-                            playlist.isEmpty() ? null : playlist.get(0).id); break;
-                        case 11:
-                            prefs.edit().putBoolean("homeV2",!prefs.getBoolean("homeV2",true)).apply();
-                            openKidsHome();
-                            break;
-                        default: break;
-                    }
-                });
-            })
-            .setNegativeButton(R.string.cancel, null)
+            .setView(scroll)
             .create();
+        dismissRef[0] = () -> {
+            if (menuDialog != null) menuDialog.dismiss();
+        };
+        menuDialog.setOnShowListener(d -> {
+            if (menuDialog != null && menuDialog.getWindow() != null) {
+                menuDialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                int maxWidth = Math.min(dp(640),
+                    (int) (getResources().getDisplayMetrics().widthPixels * 0.86f));
+                menuDialog.getWindow().setLayout(maxWidth, WindowManager.LayoutParams.WRAP_CONTENT);
+            }
+            if (firstFocusable[0] != null) {
+                firstFocusable[0].requestFocus();
+            }
+        });
         showTracked(menuDialog, () -> menuDialog = null);
     }
 
-    private void openParentGate() {
-        askParentPin(this::openParentMenu);
+    private void addMenuSectionTitle(LinearLayout parent, String text) {
+        TextView label = new TextView(this);
+        label.setText(text);
+        label.setTextColor(0xFF7FD9B8);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(10);
+        lp.bottomMargin = dp(8);
+        lp.leftMargin = dp(4);
+        parent.addView(label, lp);
+    }
+
+    private void addMenuGrid(LinearLayout parent, String[] labels, Runnable[] actions,
+            android.view.View[] firstFocusable, Runnable[] dismissRef) {
+        int columns = 3;
+        for (int i = 0; i < labels.length; i += columns) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rowLp.bottomMargin = dp(8);
+            for (int c = 0; c < columns; c++) {
+                int index = i + c;
+                LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(
+                    0, dp(48), 1f);
+                if (c > 0) cellLp.leftMargin = dp(8);
+                if (index < labels.length) {
+                    Runnable action = actions[index];
+                    TextView card = createMenuCard(labels[index], false, () -> {
+                        if (dismissRef[0] != null) dismissRef[0].run();
+                        handler.post(action);
+                    });
+                    if (firstFocusable[0] == null) firstFocusable[0] = card;
+                    row.addView(card, cellLp);
+                } else {
+                    android.view.View spacer = new android.view.View(this);
+                    spacer.setFocusable(false);
+                    row.addView(spacer, cellLp);
+                }
+            }
+            parent.addView(row, rowLp);
+        }
+    }
+
+    private TextView createMenuCard(String label, boolean danger, Runnable onClick) {
+        TextView card = new TextView(this);
+        card.setText(label);
+        card.setGravity(Gravity.CENTER);
+        card.setSingleLine(true);
+        card.setEllipsize(TextUtils.TruncateAt.END);
+        card.setPadding(dp(10), 0, dp(10), 0);
+        card.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        card.setTypeface(Typeface.DEFAULT_BOLD);
+        card.setTextColor(danger ? 0xFFFFD6D6 : 0xFFE8F1EE);
+        card.setFocusable(true);
+        card.setFocusableInTouchMode(true);
+        card.setClickable(true);
+        card.setBackground(menuCardBackground(danger));
+        card.setOnClickListener(v -> onClick.run());
+        return card;
+    }
+
+    private StateListDrawable menuCardBackground(boolean danger) {
+        GradientDrawable focused = new GradientDrawable();
+        focused.setColor(danger ? 0xFF7A2424 : 0xFF1F6A55);
+        focused.setCornerRadius(dp(12));
+        focused.setStroke(dp(2), danger ? 0xFFFF8A8A : 0xFF4EE6B0);
+
+        GradientDrawable normal = new GradientDrawable();
+        normal.setColor(danger ? 0xFF3A1A1D : 0xFF1A2838);
+        normal.setCornerRadius(dp(12));
+        normal.setStroke(dp(1), danger ? 0x55FF8A8A : 0x22FFFFFF);
+
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[] { android.R.attr.state_focused }, focused);
+        states.addState(new int[] { android.R.attr.state_pressed }, focused);
+        states.addState(new int[0], normal);
+        return states;
     }
 
     private void askParentPin(Runnable action) {
@@ -4343,10 +4498,6 @@ public final class PlayerActivity extends Activity {
     }
 
     private void openSearch() {
-        if (prefs.getBoolean(SEARCH_PIN_REQUIRED, true)) {
-            askParentPin(this::openSearchDialog);
-            return;
-        }
         openSearchDialog();
     }
 
