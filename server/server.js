@@ -160,7 +160,7 @@ const DETAIL_TTL_MS = 10 * 60 * 1000;
 const MAX_MEDIA_BYTES = Number(process.env.MEDIA_MAX_BYTES)
   || 20 * 1024 * 1024 * 1024;
 const MAX_CRASH_REPORTS = 100;
-const TV_STATE_TTL_MS = 20000;
+const TV_STATE_TTL_MS = 75000;
 const MEDIA_SCAN_INTERVAL_MS = 15000;
 const MEDIA_EXTENSIONS = new Set([
   'mp4', 'm4v', 'mov', 'mkv', 'webm', 'avi', 'ts', 'm2ts',
@@ -2488,7 +2488,7 @@ const server = http.createServer(async (request, response) => {
           delete item.pageUrl;
         }
       }
-      sendJson(response, 200, {
+      const payload = JSON.stringify({
         items,
         emptyLibrary: !playlist.length,
         defaultKeywords: config.defaultKeywords,
@@ -2497,6 +2497,20 @@ const server = http.createServer(async (request, response) => {
         blockReason: schedule.blocked ? schedule.reason : budget.exhausted ? 'daily_limit' : '',
         schedule
       });
+      const etag = '"' + crypto.createHash('sha1').update(payload).digest('hex').slice(0, 16) + '"';
+      if (request.headers['if-none-match'] === etag) {
+        response.writeHead(304, { ETag: etag, 'Cache-Control': 'no-cache' });
+        response.end();
+        return;
+      }
+      const bytes = Buffer.from(payload, 'utf8');
+      response.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': bytes.length,
+        ETag: etag,
+        'Cache-Control': 'no-cache'
+      });
+      response.end(bytes);
       return;
     }
     if (route === 'POST /api/tv-state') {

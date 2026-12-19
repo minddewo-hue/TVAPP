@@ -324,8 +324,21 @@ final class ServerApi {
             json.optString("lastRecommendation", ""));
     }
 
-    PlaylistData playlist() throws IOException {
-        JSONObject json = request("GET", "/api/playlist", null, 15000);
+    static final class PlaylistSyncResult {
+        final boolean notModified;
+        final PlaylistData data;
+        final JSONObject rawJson;
+        final String etag;
+
+        PlaylistSyncResult(boolean notModified, PlaylistData data, JSONObject rawJson, String etag) {
+            this.notModified = notModified;
+            this.data = data;
+            this.rawJson = rawJson;
+            this.etag = etag == null ? "" : etag;
+        }
+    }
+
+    static PlaylistData parsePlaylistJson(JSONObject json) {
         JSONObject schedule = json.optJSONObject("schedule");
         return new PlaylistData(parseItems(json.optJSONArray("items")),
             parseStrings(json.optJSONArray("defaultKeywords")),
@@ -336,7 +349,30 @@ final class ServerApi {
             json.optString("blockReason", ""),
             schedule != null && schedule.optBoolean("advisory", false),
             schedule != null ? schedule.optLong("nextAllowedAt", 0) : 0,
-            json.optBoolean("emptyLibrary",false));
+            json.optBoolean("emptyLibrary", false));
+    }
+
+    PlaylistData playlist() throws IOException {
+        JSONObject json = request("GET", "/api/playlist", null, 15000);
+        return parsePlaylistJson(json);
+    }
+
+    PlaylistSyncResult syncPlaylist(String ifNoneMatch) throws IOException {
+        HttpURLConnection connection = open("GET", "/api/playlist", 15000);
+        if (ifNoneMatch != null && !ifNoneMatch.isEmpty()) {
+            connection.setRequestProperty("If-None-Match", ifNoneMatch);
+        }
+        try {
+            int status = connection.getResponseCode();
+            String etag = connection.getHeaderField("ETag");
+            if (status == 304) {
+                return new PlaylistSyncResult(true, null, null, etag != null ? etag : ifNoneMatch);
+            }
+            JSONObject json = readJsonAfterStatus(connection, status);
+            return new PlaylistSyncResult(false, parsePlaylistJson(json), json, etag);
+        } finally {
+            connection.disconnect();
+        }
     }
 
     WatchReport report() throws IOException {
@@ -678,7 +714,10 @@ final class ServerApi {
     }
 
     private static JSONObject readJson(HttpURLConnection connection) throws IOException {
-        int status = connection.getResponseCode();
+        return readJsonAfterStatus(connection, connection.getResponseCode());
+    }
+
+    private static JSONObject readJsonAfterStatus(HttpURLConnection connection, int status) throws IOException {
         InputStream stream = status >= 200 && status < 300
             ? connection.getInputStream() : connection.getErrorStream();
         String text = readText(stream);

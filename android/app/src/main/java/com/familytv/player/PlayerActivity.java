@@ -107,8 +107,11 @@ public final class PlayerActivity extends Activity {
     private static final String COOCAA_HOME_CATEGORY = "android.intent.category.HOME.CC_MAIN";
     private static final String COOCAA_HOME_ACTION_ALT = "coocaa.intent.action.HOME";
     private static final String COOCAA_HOME_CATEGORY_ALT = "android.intent.category.HOME.CC";
-    private static final long POLL_INTERVAL_MS = 30000;
-    private static final long PROGRESS_INTERVAL_MS = 5000;
+    private static final long POLL_INTERVAL_MS = 45000;
+    private static final long POLL_INTERVAL_SSE_MS = 300000;
+    private static final long PROGRESS_INTERVAL_MS = 15000;
+    private static final long STATE_TICK_PLAYING_MS = 30000;
+    private static final long STATE_TICK_IDLE_MS = 45000;
     private static final long RECOMMEND_COOLDOWN_MS = 60000;
     private static final long CACHE_CLEANUP_INTERVAL_MS = 10L * 60 * 1000;
     private static final int MAX_PREPARE_FAILURES = 3;
@@ -125,23 +128,17 @@ public final class PlayerActivity extends Activity {
     private final ExecutorService prepareWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService eventWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService recommendWorker = Executors.newSingleThreadExecutor();
-    private final ExecutorService imageWorker = Executors.newFixedThreadPool(4);
     private final List<ServerApi.PlaylistItem> playlist = new ArrayList<>();
-    private final android.util.LruCache<String, Bitmap> coverCache =
-        new android.util.LruCache<String, Bitmap>(16 * 1024) {
-            @Override
-            protected int sizeOf(String key, Bitmap value) {
-                return Math.max(1, value.getByteCount() / 1024);
-            }
-        };
     private final SparseLongArray keyDownAt = new SparseLongArray();
 
     private SharedPreferences prefs;
     private ServerApi api;
     private volatile VideoCache cache;
-    private volatile boolean filling;
-    private volatile String cachingId;
-    private final Map<String,Long> retryCacheAt = new HashMap<>();
+    private CoverLoader coverLoader;
+    private LocalLibraryStore localLibraryStore;
+    private IdleCacheManager idleCacheManager;
+    private volatile String playlistEtag = "";
+    private volatile boolean eventsConnected;
     private AppUpdater updater;
     private VideoPlayerView video;
     private LinearLayout overlay;
@@ -379,7 +376,7 @@ public final class PlayerActivity extends Activity {
                 return;
             }
             refreshPlaylist();
-            handler.postDelayed(this, POLL_INTERVAL_MS);
+            handler.postDelayed(this, eventsConnected ? POLL_INTERVAL_SSE_MS : POLL_INTERVAL_MS);
         }
     };
 
@@ -390,7 +387,8 @@ public final class PlayerActivity extends Activity {
                 return;
             }
             reportTvState(false);
-            handler.postDelayed(this, 5000);
+            long interval = (prepared && wantsPlayback) ? STATE_TICK_PLAYING_MS : STATE_TICK_IDLE_MS;
+            handler.postDelayed(this, interval);
         }
     };
 
@@ -450,6 +448,29 @@ public final class PlayerActivity extends Activity {
         }
         api = new ServerApi(address, deviceId(), deviceKey(address));
         cache = createCache();
+        localLibraryStore = new LocalLibraryStore(getNoBackupFilesDir());
+        coverLoader = new CoverLoader(new File(getCacheDir(), "covers"), handler, new CoverLoader.Provider() {
+            @Override public ServerApi api() { return api; }
+            @Override public VideoCache cache() { return cache; }
+            @Override public String deviceId() { return PlayerActivity.this.deviceId(); }
+        });
+        idleCacheManager = new IdleCacheManager(downloadWorker, handler, new IdleCacheManager.Host() {
+            @Override public boolean isIdleForCaching() { return PlayerActivity.this.isIdleForCaching(); }
+            @Override public boolean isUnmetered() { return unmetered(); }
+            @Override public boolean isForeground() { return foreground; }
+            @Override public boolean isScheduleBlocked() { return scheduleBlocked; }
+            @Override public VideoCache cache() { return cache; }
+            @Override public ServerApi api() { return api; }
+            @Override public List<ServerApi.PlaylistItem> playlistSnapshot() { return new ArrayList<>(playlist); }
+            @Override public String currentPlayingId() { return currentId; }
+            @Override public void onStatusChanged() { updateHomeCacheStatus(); }
+            @Override public void onItemCached(String id) {
+                if (home != null && !isDialogShowing()) {
+                    home.remember();
+                    openKidsHome();
+                }
+            }
+        });
         downloadWorker.execute(cache::removeIncomplete);
         updater = new AppUpdater(this);
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
@@ -458,6 +479,19 @@ public final class PlayerActivity extends Activity {
         setupVideo();
         hideSystemBars();
         applyKioskPolicy();
+        // Hydrate cached playlist snapshot immediately for instant offline-first startup.
+        LocalLibraryStore.Snapshot snapshot = localLibraryStore.load();
+        if (snapshot != null && snapshot.data != null && !snapshot.data.blocked && !snapshot.data.items.isEmpty()) {
+            playlistEtag = snapshot.etag;
+            playlist.clear();
+            playlist.addAll(snapshot.data.items);
+            emptyLibrary = snapshot.data.emptyLibrary;
+            dailyGoalMinutes = snapshot.data.dailyGoalMinutes;
+            dailyGoalPause = snapshot.data.dailyGoalPause;
+            todayWatchMs = Math.max(Math.max(todayWatchMs, usedToday()), snapshot.data.todayWatchMs);
+            cache.sync(playlist);
+            openKidsHome();
+        }
     }
 
     @Override
@@ -592,6 +626,7 @@ public final class PlayerActivity extends Activity {
             mediaSession.setActive(false);
         }
         eventsRunning = false;
+        eventsConnected = false;
         eventGeneration++;
         if (api != null) {
             api.closeEvents();
@@ -624,7 +659,9 @@ public final class PlayerActivity extends Activity {
         prepareWorker.shutdownNow();
         eventWorker.shutdownNow();
         recommendWorker.shutdownNow();
-        imageWorker.shutdownNow();
+        if (coverLoader != null) {
+            coverLoader.shutdown();
+        }
         super.onDestroy();
     }
 
@@ -1221,6 +1258,7 @@ public final class PlayerActivity extends Activity {
         eventWorker.execute(() -> {
             while (eventsRunning && generation == eventGeneration && currentApi == api) {
                 try {
+                    eventsConnected = true;
                     currentApi.listenEvents(new ServerApi.EventListener() {
                         @Override
                         public void onPlaylist() {
@@ -1247,10 +1285,12 @@ public final class PlayerActivity extends Activity {
                         }
                     }, () -> eventsRunning && generation == eventGeneration && currentApi == api);
                 } catch (IOException error) {
+                    eventsConnected = false;
                     if (eventsRunning && generation == eventGeneration) {
                         Log.w(TAG, "Event stream disconnected: " + error.getMessage());
                     }
                 }
+                eventsConnected = false;
                 if (!eventsRunning || generation != eventGeneration) {
                     return;
                 }
@@ -2097,8 +2137,18 @@ public final class PlayerActivity extends Activity {
         final ServerApi currentApi = api;
         directPlayback = false;
         final VideoCache currentCache = cache;
-        boolean hasLocalHit = allowDirect && currentCache != null && currentCache.contains(item.id);
-        showCenter(hasLocalHit ? "本地秒播准备中" : getString(R.string.download_waiting), true);
+        File localHit = allowDirect && currentCache != null ? currentCache.find(item.id) : null;
+        if (localHit != null && localHit.isFile()) {
+            // Instant zero-wait local playback without blocking on the server.
+            downloading = false;
+            prepareFailures = 0;
+            directPlayback = false;
+            Log.i(TAG, "Instant local playback for cached video " + item.id);
+            showBadge("本地秒播");
+            startVideo(Uri.fromFile(localHit));
+            return;
+        }
+        showCenter(getString(R.string.download_waiting), true);
         renderOverlay();
 
         prepareWorker.execute(() -> {
@@ -2112,13 +2162,7 @@ public final class PlayerActivity extends Activity {
                     return;
                 }
                 try {
-                    File hit = allowDirect ? currentCache.find(item.id) : null;
-                    // Even a local file needs a fresh schedule and parental approval check.
-                    address = currentApi.prepare(item.id, call, allowDirect && hit == null);
-                    if (hit != null && hit.isFile()) {
-                        address = Uri.fromFile(hit).toString();
-                        Log.i(TAG, "Playing cached video " + item.id);
-                    }
+                    address = currentApi.prepare(item.id, call, allowDirect);
                     break;
                 } catch (ServerApi.ApiException error) {
                     failure = error.getMessage();
@@ -2228,10 +2272,11 @@ public final class PlayerActivity extends Activity {
         }
         final ServerApi currentApi = api;
         final int generation = serverGeneration;
+        final String currentEtag = playlistEtag;
         apiWorker.execute(() -> {
-            ServerApi.PlaylistData data;
+            ServerApi.PlaylistSyncResult sync;
             try {
-                data = currentApi.playlist();
+                sync = currentApi.syncPlaylist(currentEtag);
             } catch (IOException error) {
                 handler.post(() -> {
                     if (request != refreshGeneration) {
@@ -2262,12 +2307,17 @@ public final class PlayerActivity extends Activity {
                         homePending = true;
                     }
                     renderOverlay();
-                    if (currentId == null) {
+                    // Keep offline library usable when we already have a cached playlist snapshot.
+                    if (currentId == null && playlist.isEmpty()) {
                         showCenter(R.string.server_unreachable, false);
                     }
                 });
                 return;
             }
+            if (!sync.notModified && sync.rawJson != null && localLibraryStore != null) {
+                localLibraryStore.save(sync.rawJson, sync.etag);
+            }
+            final ServerApi.PlaylistSyncResult result = sync;
             handler.post(() -> {
                 if (request != refreshGeneration) {
                     return;
@@ -2282,6 +2332,12 @@ public final class PlayerActivity extends Activity {
                     return;
                 }
                 serverError = false;
+                if (result.notModified) {
+                    fillCache();
+                    return;
+                }
+                playlistEtag = result.etag;
+                ServerApi.PlaylistData data = result.data;
                 if (data.blocked) {
                     closeHome();
                     homePending = true;
@@ -3601,12 +3657,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private String cacheStatusText() {
-        if (cache == null || playlist.isEmpty()) return "";
-        int cached = cache.countCached(playlist);
-        if (filling && cachingId != null) {
-            return "闲时缓存中 · " + cached + "/" + playlist.size();
-        }
-        return cached > 0 ? "已缓存秒播 " + cached + "/" + playlist.size() : "闲时自动缓存";
+        return idleCacheManager == null ? "" : idleCacheManager.statusText(playlist);
     }
 
     private void updateHomeCacheStatus() {
@@ -3616,144 +3667,9 @@ public final class PlayerActivity extends Activity {
     }
 
     private void fillCache() {
-        if (filling || !isIdleForCaching()) return;
-        VideoCache store = cache;
-        ServerApi service = api;
-        if (store == null || service == null) return;
-        List<ServerApi.PlaylistItem> items = new ArrayList<>(playlist);
-        String playing = currentId;
-        filling = true;
-        updateHomeCacheStatus();
-        downloadWorker.execute(() -> {
-            String selected = null;
-            boolean success = false;
-            boolean yielded = false;
-            try {
-                if (store.stats().bytes >= store.limit * 95 / 100) return;
-                List<ServerApi.PlaylistItem> queue = new ArrayList<>();
-                Set<String> added = new HashSet<>();
-                // 1. Favorites first
-                for (ServerApi.PlaylistItem item : items) {
-                    if ("like".equals(item.feedback) && added.add(item.id)) queue.add(item);
-                }
-                // 2. Continue watching (in-progress unwatched)
-                List<ServerApi.PlaylistItem> resuming = new ArrayList<>();
-                for (ServerApi.PlaylistItem item : items) {
-                    if (item.position > 0 && !item.played && added.add(item.id)) resuming.add(item);
-                }
-                java.util.Collections.sort(resuming, (a, b) -> Long.compare(b.updatedAt, a.updatedAt));
-                queue.addAll(resuming);
-                // 3. Featured home picks (prefer shorter/quicker videos first so cards become instant-play fast)
-                List<ServerApi.PlaylistItem> featured = new ArrayList<>();
-                for (ServerApi.PlaylistItem item : items) {
-                    if (item.featured && !item.played && !item.skipped
-                            && !"skip".equals(item.feedback) && !"hard".equals(item.feedback)
-                            && added.add(item.id)) {
-                        featured.add(item);
-                    }
-                }
-                java.util.Collections.sort(featured, (a, b) -> {
-                    int da = a.duration > 0 ? a.duration : 9999;
-                    int db = b.duration > 0 ? b.duration : 9999;
-                    return Integer.compare(da, db);
-                });
-                queue.addAll(featured);
-                // 4. Remaining unwatched items balanced round-robin across topics (shorter first within each topic)
-                Map<String, List<ServerApi.PlaylistItem>> byTopic = new java.util.LinkedHashMap<>();
-                for (ServerApi.PlaylistItem item : items) {
-                    if (!item.played && !item.skipped && !"skip".equals(item.feedback)
-                            && !"hard".equals(item.feedback) && added.add(item.id)) {
-                        String topic = item.topic == null ? "" : item.topic;
-                        List<ServerApi.PlaylistItem> bucket = byTopic.get(topic);
-                        if (bucket == null) {
-                            bucket = new ArrayList<>();
-                            byTopic.put(topic, bucket);
-                        }
-                        bucket.add(item);
-                    }
-                }
-                for (List<ServerApi.PlaylistItem> bucket : byTopic.values()) {
-                    java.util.Collections.sort(bucket, (a, b) -> {
-                        int da = a.duration > 0 ? a.duration : 9999;
-                        int db = b.duration > 0 ? b.duration : 9999;
-                        return Integer.compare(da, db);
-                    });
-                }
-                int maxAuto = 60;
-                int round = 0;
-                while (queue.size() < maxAuto) {
-                    boolean any = false;
-                    for (List<ServerApi.PlaylistItem> bucket : byTopic.values()) {
-                        if (round < bucket.size() && queue.size() < maxAuto) {
-                            queue.add(bucket.get(round));
-                            any = true;
-                        }
-                    }
-                    if (!any) break;
-                    round++;
-                }
-                for (ServerApi.PlaylistItem item : queue) {
-                    Long retry = retryCacheAt.get(item.id);
-                    if (store.contains(item.id) || (item.id.equals(playing) && !"like".equals(item.feedback))
-                            || (retry != null && retry > SystemClock.elapsedRealtime())) continue;
-                    selected = item.id;
-                    break;
-                }
-                if (selected == null) return;
-                cachingId = selected;
-                handler.post(this::updateHomeCacheStatus);
-                VideoCache.Cancellation stop = new VideoCache.Cancellation() {
-                    long checkAt;
-                    boolean metered;
-                    public boolean requested() {
-                        long now = SystemClock.elapsedRealtime();
-                        if (now >= checkAt) {
-                            metered = !unmetered();
-                            checkAt = now + 1000;
-                        }
-                        return metered || !isIdleForCaching() || cache != store
-                            || Thread.currentThread().isInterrupted();
-                    }
-                };
-                if (stop.requested()) {
-                    yielded = true;
-                    return;
-                }
-                String url = service.prepare(selected, null, true, true);
-                if (stop.requested()) {
-                    yielded = true;
-                    return;
-                }
-                File file = store.download(selected, url, stop, null);
-                if (file == null && !url.equals(service.videoUrl(selected)) && !stop.requested()) {
-                    file = store.download(selected, service.videoUrl(selected), stop, null);
-                }
-                yielded = stop.requested();
-                success = file != null;
-                if (success) Log.i(TAG, "Idle cached " + selected + " bytes=" + file.length());
-            } catch (IOException | RuntimeException error) {
-                Log.w(TAG, "Cache unavailable for " + selected + ": " + error.getMessage());
-            } finally {
-                boolean more = selected != null;
-                if (more && !success && !yielded && foreground && !scheduleBlocked && store == cache && unmetered()) {
-                    retryCacheAt.put(selected, SystemClock.elapsedRealtime() + 600000L);
-                }
-                final boolean didSuccess = success;
-                final boolean didYield = yielded;
-                cachingId = null;
-                handler.post(() -> {
-                    filling = false;
-                    updateHomeCacheStatus();
-                    if (didSuccess && home != null && !isDialogShowing()) {
-                        // Refresh home badges softly when user isn't inside a dialog.
-                        home.remember();
-                        openKidsHome();
-                    } else if (more && !didYield && isIdleForCaching()) {
-                        handler.postDelayed(this::fillCache, 800);
-                    }
-                });
-            }
-        });
+        if (idleCacheManager != null) {
+            idleCacheManager.trigger();
+        }
     }
 
     private void openCacheSettings() {
@@ -3787,7 +3703,7 @@ public final class PlayerActivity extends Activity {
                 } else {
                     downloadWorker.execute(() -> {
                         cache.clearNonFavorites();
-                        retryCacheAt.clear();
+                        if (idleCacheManager != null) idleCacheManager.clearRetries();
                         handler.post(() -> {
                             Toast.makeText(this, "已清空非收藏缓存", Toast.LENGTH_SHORT).show();
                             updateHomeCacheStatus();
@@ -4239,248 +4155,16 @@ public final class PlayerActivity extends Activity {
         }
     }
 
-    private File coverDiskFile(String key) {
-        File dir = new File(getCacheDir(), "covers");
-        if (!dir.isDirectory()) dir.mkdirs();
-        String safe = key.replaceAll("[^a-zA-Z0-9._-]", "_");
-        if (safe.length() > 80) safe = Integer.toHexString(key.hashCode());
-        return new File(dir, safe + ".jpg");
-    }
-
     private void loadCover(ImageView view, ServerApi.PlaylistItem item) {
-        if (item == null) {
-            view.setTag(null);
-            view.setImageDrawable(null);
-            return;
-        }
-        final String cacheKey = item.id;
-        Bitmap cached = coverCache.get(cacheKey);
-        if (cached != null) {
-            view.setTag(null);
-            view.setImageBitmap(cached);
-            return;
-        }
-        if (cacheKey.equals(view.getTag())) {
-            return;
-        }
-        view.setTag(cacheKey);
-        view.setImageDrawable(null);
-        final String primaryCover = item.cover == null ? "" : item.cover;
-        final String serverCover = api == null ? "" : (api.base() + "/api/cover/" + item.id);
-        final VideoCache currentCache = cache;
-        try {
-            imageWorker.execute(() -> {
-                Bitmap bitmap = loadCoverBitmap(cacheKey, primaryCover, serverCover, currentCache);
-                handler.post(() -> {
-                    if (bitmap != null) {
-                        coverCache.put(cacheKey, bitmap);
-                    }
-                    if (cacheKey.equals(view.getTag())) {
-                        view.setTag(null);
-                        if (bitmap != null) {
-                            view.setImageBitmap(bitmap);
-                        }
-                    }
-                });
-            });
-        } catch (RuntimeException ignored) {
-        }
-    }
-
-    private Bitmap loadCoverBitmap(String id, String primaryCover, String serverCover, VideoCache currentCache) {
-        File disk = coverDiskFile(id);
-        if (disk.isFile() && disk.length() > 128) {
-            Bitmap fromDisk = decodeScaledFile(disk);
-            if (fromDisk != null) return fromDisk;
-        }
-        // 1. Try direct cover unless it's a host commonly blocked on LAN TVs (go straight to server proxy).
-        boolean preferProxy = primaryCover.contains("ytimg.com") || primaryCover.contains("ggpht.com")
-            || primaryCover.contains("googleusercontent.com") || primaryCover.startsWith("/api/cover/");
-        byte[] bytes = null;
-        if (!preferProxy && primaryCover.startsWith("http")) {
-            bytes = downloadCoverBytes(primaryCover);
-        }
-        // 2. Fallback to server-side cover proxy / ffmpeg frame extractor.
-        if ((bytes == null || bytes.length == 0) && !serverCover.isEmpty()) {
-            bytes = downloadCoverBytes(serverCover);
-        }
-        // 3. Last resort direct try if proxy failed on a proxy-preferred URL.
-        if ((bytes == null || bytes.length == 0) && preferProxy && primaryCover.startsWith("http")) {
-            bytes = downloadCoverBytes(primaryCover);
-        }
-        if (bytes != null && bytes.length > 128) {
-            Bitmap decoded = decodeScaledBytes(bytes);
-            if (decoded != null) {
-                try (java.io.FileOutputStream out = new java.io.FileOutputStream(disk)) {
-                    out.write(bytes);
-                } catch (IOException ignored) {
-                }
-                return decoded;
-            }
-        }
-        // 4. Extract actual first frame from locally cached MP4 if available.
-        if (currentCache != null) {
-            File localVideo = currentCache.find(id);
-            if (localVideo != null && localVideo.isFile()) {
-                Bitmap frame = extractVideoFirstFrame(localVideo);
-                if (frame != null) {
-                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(disk)) {
-                        frame.compress(Bitmap.CompressFormat.JPEG, 82, out);
-                    } catch (IOException ignored) {
-                    }
-                    return frame;
-                }
-            }
-        }
-        return null;
-    }
-
-    private Bitmap extractVideoFirstFrame(File videoFile) {
-        android.media.MediaMetadataRetriever retriever = new android.media.MediaMetadataRetriever();
-        try {
-            retriever.setDataSource(videoFile.getAbsolutePath());
-            Bitmap frame = retriever.getFrameAtTime(1_000_000L,
-                android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-            if (frame == null) {
-                frame = retriever.getFrameAtTime(0L,
-                    android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-            }
-            if (frame == null) return null;
-            int maxW = 480;
-            if (frame.getWidth() > maxW) {
-                int targetH = Math.max(1, frame.getHeight() * maxW / frame.getWidth());
-                Bitmap scaled = Bitmap.createScaledBitmap(frame, maxW, targetH, true);
-                if (scaled != frame) frame.recycle();
-                return scaled;
-            }
-            return frame;
-        } catch (RuntimeException error) {
-            return null;
-        } finally {
-            try {
-                retriever.release();
-            } catch (RuntimeException | IOException ignored) {
-            }
+        if (coverLoader != null) {
+            coverLoader.load(view, item);
         }
     }
 
     private void loadCover(ImageView view, String address) {
-        if (address != null && address.startsWith("/api/cover/")) {
-            loadCover(view, api.base() + address);
-            return;
+        if (coverLoader != null) {
+            coverLoader.loadUrl(view, address);
         }
-        if (address == null || address.isEmpty()) {
-            view.setTag(null);
-            view.setImageDrawable(null);
-            return;
-        }
-        Bitmap cached = coverCache.get(address);
-        if (cached != null) {
-            view.setTag(null);
-            view.setImageBitmap(cached);
-            return;
-        }
-        if (address.equals(view.getTag())) {
-            return;
-        }
-        view.setTag(address);
-        view.setImageDrawable(null);
-        try {
-            imageWorker.execute(() -> {
-                Bitmap bitmap = downloadCover(address);
-                handler.post(() -> {
-                    if (bitmap != null) {
-                        coverCache.put(address, bitmap);
-                    }
-                    if (address.equals(view.getTag())) {
-                        view.setTag(null);
-                        if (bitmap != null) {
-                            view.setImageBitmap(bitmap);
-                        }
-                    }
-                });
-            });
-        } catch (RuntimeException ignored) {
-            // The activity may be finishing while the queue is scrolling.
-        }
-    }
-
-    private Bitmap decodeScaledBytes(byte[] bytes) {
-        BitmapFactory.Options bounds = new BitmapFactory.Options();
-        bounds.inJustDecodeBounds = true;
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
-        int sample = 1;
-        while (bounds.outWidth / sample > 480 || bounds.outHeight / sample > 270) {
-            sample *= 2;
-        }
-        BitmapFactory.Options options = new BitmapFactory.Options();
-        options.inSampleSize = sample;
-        options.inPreferredConfig = Bitmap.Config.RGB_565;
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
-    }
-
-    private Bitmap decodeScaledFile(File file) {
-        BitmapFactory.Options bounds = new BitmapFactory.Options();
-        bounds.inJustDecodeBounds = true;
-        BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
-        int sample = 1;
-        while (bounds.outWidth / sample > 480 || bounds.outHeight / sample > 270) {
-            sample *= 2;
-        }
-        BitmapFactory.Options options = new BitmapFactory.Options();
-        options.inSampleSize = sample;
-        options.inPreferredConfig = Bitmap.Config.RGB_565;
-        return BitmapFactory.decodeFile(file.getAbsolutePath(), options);
-    }
-
-    private byte[] downloadCoverBytes(String address) {
-        HttpURLConnection connection = null;
-        try {
-            connection = (HttpURLConnection) new URL(address).openConnection();
-            connection.setConnectTimeout(4500);
-            connection.setReadTimeout(8000);
-            boolean ownCover = api != null && address.startsWith(api.base() + "/api/cover/");
-            connection.setInstanceFollowRedirects(!ownCover);
-            connection.setRequestProperty("User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36");
-            if (ownCover) {
-                connection.setRequestProperty("X-Device-Id", deviceId());
-                connection.setRequestProperty("X-Device-Key", api.deviceKey);
-            } else if (address.contains("hdslb.com") || address.contains("bilibili.com")) {
-                connection.setRequestProperty("Referer", "https://www.bilibili.com/");
-            } else if (address.contains("douyinpic.com") || address.contains("douyin.com")) {
-                connection.setRequestProperty("Referer", "https://www.douyin.com/");
-            }
-            int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) {
-                return null;
-            }
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
-            try (InputStream input = connection.getInputStream()) {
-                byte[] buffer = new byte[8192];
-                int count;
-                while ((count = input.read(buffer)) != -1) {
-                    if (output.size() + count > 3 * 1024 * 1024) {
-                        return null;
-                    }
-                    output.write(buffer, 0, count);
-                }
-            }
-            return output.toByteArray();
-        } catch (IOException error) {
-            return null;
-        } finally {
-            if (connection != null) {
-                connection.disconnect();
-            }
-        }
-    }
-
-    private Bitmap downloadCover(String address) {
-        byte[] bytes = downloadCoverBytes(address);
-        return bytes == null ? null : decodeScaledBytes(bytes);
     }
 
     private void openSearch() {
@@ -4682,6 +4366,7 @@ public final class PlayerActivity extends Activity {
         serverGeneration++;
         playGeneration++;
         eventsRunning = false;
+        eventsConnected = false;
         eventGeneration++;
         cancelCurrentWork();
         if (api != null) {
@@ -4693,6 +4378,13 @@ public final class PlayerActivity extends Activity {
         lastPlayedId = null;
         lastPlayedAddedAt = 0;
         playlist.clear();
+        playlistEtag = "";
+        if (localLibraryStore != null) {
+            localLibraryStore.clear();
+        }
+        if (idleCacheManager != null) {
+            idleCacheManager.clearRetries();
+        }
         api = new ServerApi(address, deviceId(), deviceKey(address));
         cache = createCache();
         final VideoCache newCache = cache;
