@@ -843,6 +843,10 @@ public final class PlayerActivity extends Activity {
         if (home == null) openKidsHome(); else openMenu();
     }
 
+    String serverBaseUrl() {
+        return api != null ? api.base() : DEFAULT_SERVER;
+    }
+
     boolean updatesLocked() {
         return false;
     }
@@ -905,22 +909,80 @@ public final class PlayerActivity extends Activity {
         return SystemClock.elapsedRealtime() < systemFlowUntil;
     }
 
+    private String stableHardwareId() {
+        try {
+            String raw = Settings.Secure.getString(
+                getContentResolver(), Settings.Secure.ANDROID_ID);
+            if (raw != null) {
+                raw = raw.trim().toLowerCase(Locale.US);
+                if (raw.length() >= 8
+                        && !"9774d56d682e549c".equals(raw)
+                        && !raw.matches("0+")) {
+                    return raw;
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return "";
+    }
+
+    private static byte[] sha256Bytes(String text) {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-256")
+                .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (java.security.NoSuchAlgorithmException error) {
+            return null;
+        }
+    }
+
+    private static String hexPrefix(byte[] bytes, int count) {
+        if (bytes == null || bytes.length < count) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(count * 2);
+        for (int i = 0; i < count; i++) {
+            out.append(String.format(Locale.US, "%02x", bytes[i] & 0xFF));
+        }
+        return out.toString();
+    }
+
     private String deviceId() {
+        String hwId = stableHardwareId();
+        if (!hwId.isEmpty()) {
+            String derived = hexPrefix(
+                sha256Bytes("familytv:device:v1:" + getPackageName() + ":" + hwId), 16);
+            if (!derived.isEmpty()) {
+                if (!derived.equals(prefs.getString(DEVICE_ID, ""))) {
+                    prefs.edit().putString(DEVICE_ID, derived).commit();
+                }
+                return derived;
+            }
+        }
         String id = prefs.getString(DEVICE_ID, "");
         if (id != null && id.matches("[A-Za-z0-9_-]{8,64}")) {
             return id;
         }
         id = UUID.randomUUID().toString().replace("-", "");
-        prefs.edit().putString(DEVICE_ID, id).apply();
+        prefs.edit().putString(DEVICE_ID, id).commit();
         return id;
     }
 
     private String deviceKey(String address) {
+        String hwId = stableHardwareId();
+        if (!hwId.isEmpty()) {
+            String hex = hexPrefix(
+                sha256Bytes("familytv:pairkey:v1:" + getPackageName() + ":" + hwId), 16);
+            if (hex.length() == 32) {
+                return hex.substring(0, 8) + "-" + hex.substring(8, 12) + "-"
+                    + hex.substring(12, 16) + "-" + hex.substring(16, 20) + "-"
+                    + hex.substring(20, 32);
+            }
+        }
         String name = "pairKey." + ServerApi.normalize(address);
         String key = prefs.getString(name, "");
         if (key.isEmpty()) {
             key = UUID.randomUUID().toString();
-            prefs.edit().putString(name, key).apply();
+            prefs.edit().putString(name, key).commit();
         }
         return key;
     }

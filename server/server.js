@@ -2156,6 +2156,42 @@ const server = http.createServer(async (request, response) => {
       servePublicFile(response, 'auth.js');
       return;
     }
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname.startsWith('/updates/')) {
+      const match = /^\/updates\/(family-tv(?:-phone)?)\/(version\.json|family-tv(?:-phone)?-\d+\.apk)$/.exec(url.pathname);
+      if (!match) {
+        sendJson(response, 404, { error: 'not_found' });
+        return;
+      }
+      const updatesRoot = path.resolve(__dirname, 'updates');
+      const filePath = path.resolve(updatesRoot, match[1], match[2]);
+      if (!filePath.startsWith(updatesRoot + path.sep)) {
+        sendJson(response, 404, { error: 'not_found' });
+        return;
+      }
+      try {
+        const stat = await fsp.stat(filePath);
+        if (!stat.isFile()) {
+          sendJson(response, 404, { error: 'not_found' });
+          return;
+        }
+        const isJson = match[2] === 'version.json';
+        response.writeHead(200, {
+          'Content-Type': isJson ? 'application/json; charset=utf-8' : 'application/vnd.android.package-archive',
+          'Content-Length': String(stat.size),
+          'Cache-Control': isJson ? 'no-cache, no-store, must-revalidate' : 'public, max-age=31536000, immutable'
+        });
+        if (request.method === 'HEAD') {
+          response.end();
+          return;
+        }
+        await pipeline(fs.createReadStream(filePath), response);
+      } catch (error) {
+        if (!response.headersSent) {
+          sendJson(response, error?.code === 'ENOENT' ? 404 : 500, { error: 'update_unavailable' });
+        }
+      }
+      return;
+    }
     if (route === 'GET /api/auth/status') {
       sendJson(response, 200, {
         ok: true,
@@ -2425,6 +2461,11 @@ const server = http.createServer(async (request, response) => {
         },
         timeRequest:Date.now()-timeRequests.get(device)?.at<600000?timeRequests.get(device).reason:'',
         pairing:{required:config.pairing.required,locked:PUBLIC_MODE,ids:Object.keys(config.pairing.keys),
+          devices:Object.keys(config.pairing.keys).map(id=>({
+            id,
+            name:devices[id]?.name||devices[id]?.model||'',
+            lastSeen:devices[id]?.lastSeen||0
+          })),
           pending:[...pairingRequests].filter(([,v])=>Date.now()-v.at<180000)
             .map(([id,v])=>({id,ip:v.ip,code:v.digest.slice(0,6)}))},
         defaultProfile:profile.id===smart.config.profile.id,

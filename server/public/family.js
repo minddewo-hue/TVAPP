@@ -173,7 +173,7 @@ function mine() {
     <h2>设备配对</h2>
     ${pairing.locked?'':button('strict',pairing.required?'停用强制配对':'启用强制配对','Settings')}
     ${pairing.required?pairing.pending.map((p,i)=>`<div class="line">${esc(p.ip)} · ${esc(p.code)}${button('pair'+i,'确认配对')}</div>`).join(''):''}
-    ${pairing.ids.map((id,i)=>`<div class="line">${esc(id)}${button('remove'+i,'解除配对')}</div>`).join('')}
+    ${pairing.ids.map((id,i)=>{const d=(pairing.devices||[]).find(x=>x.id===id);const meta=[d?.name,d?.lastSeen?new Date(d.lastSeen).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):''].filter(Boolean).join(' · ');return `<div class="line"><span>${esc(meta?meta+' · ':'')}${esc(id)}</span>${button('remove'+i,'解除配对')}</div>`;}).join('')}
     <h2 class="actions">${button('clear','清除观看明细','Trash2','danger')}${button('logout','退出登录','LogOut')}</h2>`;
 }
 function render() {
