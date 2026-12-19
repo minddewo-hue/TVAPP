@@ -214,7 +214,7 @@ public final class PlayerActivity extends Activity {
     private int dailyGoalMinutes;
     private boolean dailyGoalPause;
     private long continuousWatchMs = 0L;
-    private static final long EYE_BREAK_INTERVAL_MS = 20L * 60L * 1000L;
+    private static final long EYE_BREAK_INTERVAL_MS = 30L * 60L * 1000L;
     private boolean dailyGoalNotified;
     private long dailyGoalDayStart;
     private String homeSnapshot = "";
@@ -941,51 +941,12 @@ public final class PlayerActivity extends Activity {
     }
 
     private void checkDailyGoal() {
-        if (dailyGoalPause && dailyGoalMinutes > 0) {
-            long left = dailyGoalMinutes * 60000L - todayWatchMs;
-            if (left <= 0) {
-                if (!scheduleBlocked) {
-                    scheduleBlocked = true;
-                    scheduleBlockReason = "daily_limit";
-                    wantsPlayback = false;
-                    closeHome();
-                    reportProgress(true, true);
-                    cancelCurrentWork();
-                    prepared = false;
-                    video.stopPlayback();
-                    currentId = null;
-                    playlist.clear();
-                    homePending = true;
-                    overlay.setVisibility(View.GONE);
-                    showCenter(scheduleMessage(), false);
-                    handler.postDelayed(scheduleRecheck, 10000);
-                }
-                return;
-            }
-            int mark = left <= 60000 ? 1 : left <= 300000 ? 5 : 0;
-            if (mark != warnedAt && mark > 0 && prepared) showBadge("还可看 " + mark + " 分钟");
-            warnedAt = mark;
-            return;
-        }
+        // Daily watch duration limit has been removed; keep todayWatchMs as pure statistics.
         long dayStart = dayStartMillis();
         if (dayStart != dailyGoalDayStart) {
             dailyGoalDayStart = dayStart;
             dailyGoalNotified = false;
         }
-        if (dailyGoalMinutes <= 0 || todayWatchMs < dailyGoalMinutes * 60000L
-                || dailyGoalNotified) {
-            return;
-        }
-        dailyGoalNotified = true;
-        if (dailyGoalPause && wantsPlayback && prepared) {
-            wantsPlayback = false;
-            applyPlaybackState();
-            showBadge(getString(R.string.daily_goal_pause, dailyGoalMinutes));
-        } else {
-            showBadge(getString(R.string.daily_goal_reached, dailyGoalMinutes));
-        }
-        showOverlay();
-        reportTvState(true);
     }
 
     private void loadSubtitles(String id, int generation) {
@@ -2295,17 +2256,6 @@ public final class PlayerActivity extends Activity {
                         showCenter(scheduleMessage(), false);
                         return;
                     }
-                    if (dailyGoalPause && dailyGoalMinutes > 0) {
-                        wantsPlayback = false;
-                        applyPlaybackState();
-                        closeHome();
-                        cancelCurrentWork();
-                        video.stopPlayback();
-                        prepared = false;
-                        currentId = null;
-                        playlist.clear();
-                        homePending = true;
-                    }
                     renderOverlay();
                     // Keep offline library usable when we already have a cached playlist snapshot.
                     if (currentId == null && playlist.isEmpty()) {
@@ -2910,10 +2860,7 @@ public final class PlayerActivity extends Activity {
         closeHome();
         hideCenter();
         overlay.setVisibility(View.GONE);
-        long remaining = Math.max(0, dailyGoalMinutes * 60000L - todayWatchMs);
-        String time = dailyGoalPause && dailyGoalMinutes > 0
-            ? "还可看 " + ((remaining + 59999) / 60000) + " 分钟"
-            : "今天已看 " + todayWatchMs / 60000 + " 分钟";
+        String time = "今天已看 " + todayWatchMs / 60000 + " 分钟";
         List<ServerApi.PlaylistItem> list = new ArrayList<>(playlist);
         homeSnapshot = homeSignature();
         java.util.Collections.sort(list, (a,b) -> Boolean.compare(b.position > 0, a.position > 0));
@@ -2948,20 +2895,6 @@ public final class PlayerActivity extends Activity {
 
     private void confirmAndPlay(ServerApi.PlaylistItem item) {
         if (item == null) return;
-        long remaining = Math.max(0, dailyGoalMinutes * 60000L - todayWatchMs);
-        long itemLeft = item.duration > 0 ? Math.max(0, item.duration * 1000L - item.position) : 0;
-        if (dailyGoalPause && dailyGoalMinutes > 0 && remaining > 0 && itemLeft > remaining + 60000L) {
-            long remMin = Math.max(1, (remaining + 59999) / 60000);
-            long vidMin = Math.max(1, (itemLeft + 59999) / 60000);
-            showTracked(new AlertDialog.Builder(this)
-                .setTitle("时间小约定")
-                .setMessage("这集还需要大约 " + vidMin + " 分钟，今天还能看 " + remMin
-                    + " 分钟。到点会自动帮你记好进度，明天接着看。要开始看这集吗？")
-                .setPositiveButton("好的，开始看", (d, w) -> play(indexOf(item.id)))
-                .setNegativeButton("换一集短一点的", null)
-                .create(), null);
-            return;
-        }
         play(indexOf(item.id));
     }
 
@@ -3639,8 +3572,10 @@ public final class PlayerActivity extends Activity {
     }
 
     private VideoCache createCache() {
+        int gb = prefs.getInt("cacheGB", 0);
+        long limitBytes = gb <= 0 ? VideoCache.AUTO_LIMIT : gb * VideoCache.GB;
         return new VideoCache(new File(getNoBackupFilesDir(), "videos"),
-            prefs.getInt("cacheGB", 5) * VideoCache.GB, api.base(), deviceId(), api.deviceKey);
+            limitBytes, api.base(), deviceId(), api.deviceKey);
     }
 
     private boolean unmetered() {
@@ -3673,19 +3608,24 @@ public final class PlayerActivity extends Activity {
     }
 
     private void openCacheSettings() {
-        int[] sizes = {5, 10, 20, 30};
+        int[] sizes = {0, 5, 10, 20, 30};
         boolean idleEnabled = prefs.getBoolean(IDLE_CACHE_ENABLED, true);
         VideoCache.Stats stats = cache.stats();
         int cachedInList = cache.countCached(playlist);
-        String[] options = new String[sizes.length + 2];
+        long effectiveCap = cache.effectiveLimit(stats.bytes);
+        String[] options = new String[sizes.length + 3];
         options[0] = "闲时自动缓存到本地：" + (idleEnabled ? "开（推荐）" : "关");
         for (int i = 0; i < sizes.length; i++) {
-            boolean current = cache.limit == sizes[i] * VideoCache.GB;
-            options[i + 1] = "缓存空间上限：" + sizes[i] + " GB" + (current ? "  ✓" : "");
+            boolean current = (sizes[i] == 0 && cache.limit <= 0)
+                || (sizes[i] > 0 && cache.limit == sizes[i] * VideoCache.GB);
+            options[i + 1] = sizes[i] == 0
+                ? "缓存空间：自动管理（当前约 " + formatBytes(effectiveCap) + "，保留系统空间）" + (current ? "  ✓" : "")
+                : "缓存空间上限：" + sizes[i] + " GB" + (current ? "  ✓" : "");
         }
-        options[sizes.length + 1] = "清空非收藏缓存";
+        options[sizes.length + 1] = "立即清理已看完/已下架缓存";
+        options[sizes.length + 2] = "清空全部非收藏缓存";
         showTracked(new AlertDialog.Builder(this)
-            .setTitle("本机秒播缓存 · " + cachedInList + "/" + playlist.size() + " 条 · " + formatBytes(stats.bytes))
+            .setTitle("本机秒播缓存 · " + cachedInList + "/" + playlist.size() + " 条 · 已用 " + formatBytes(stats.bytes))
             .setItems(options, (d, which) -> {
                 if (which == 0) {
                     boolean next = !idleEnabled;
@@ -3696,10 +3636,19 @@ public final class PlayerActivity extends Activity {
                 } else if (which >= 1 && which <= sizes.length) {
                     int gb = sizes[which - 1];
                     prefs.edit().putInt("cacheGB", gb).apply();
-                    cache.limit = gb * VideoCache.GB;
+                    cache.limit = gb <= 0 ? VideoCache.AUTO_LIMIT : gb * VideoCache.GB;
                     downloadWorker.execute(cache::removeIncomplete);
-                    Toast.makeText(this, "缓存上限已设为 " + gb + " GB", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, gb <= 0 ? "已设为自动管理（不占满磁盘）" : "缓存上限已设为 " + gb + " GB", Toast.LENGTH_SHORT).show();
                     fillCache();
+                } else if (which == sizes.length + 1) {
+                    downloadWorker.execute(() -> {
+                        int removed = cache.clearWatchedNow();
+                        handler.post(() -> {
+                            Toast.makeText(this, removed > 0 ? "已清理 " + removed + " 条已看/失效缓存" : "没有需要清理的已看缓存", Toast.LENGTH_SHORT).show();
+                            updateHomeCacheStatus();
+                            fillCache();
+                        });
+                    });
                 } else {
                     downloadWorker.execute(() -> {
                         cache.clearNonFavorites();
@@ -3718,13 +3667,14 @@ public final class PlayerActivity extends Activity {
     }
 
     private void openPlaybackSettings() {
+        String limitLabel = cache.limit <= 0 ? "自动管理" : formatBytes(cache.limit);
         String[] labels = {
             getString(R.string.playback_speed),
             getString(R.string.sleep_timer),
             getString(R.string.ab_loop),
             getString(R.string.subtitles),
             getString(R.string.mute_playback),
-            "本机视频缓存 · " + formatBytes(cache.limit)
+            "本机视频缓存 · " + limitLabel
         };
         showTracked(new AlertDialog.Builder(this)
             .setTitle(R.string.playback_settings)

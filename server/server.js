@@ -113,9 +113,6 @@ function assertPlaybackAllowed(request, id) {
   if (!canPlay(playlist.find(item => item.id === id), deviceIdFrom(request))) {
     throw new ApiError(403, 'not_selected', '此节目未开放');
   }
-  if (viewing(deviceIdFrom(request)).exhausted) {
-    throw new ApiError(403, 'daily_limit', '今天的观看时间用完了');
-  }
   const state = scheduleState(config.schedule);
   if (state.allowed) return;
   throw new ApiError(
@@ -253,7 +250,7 @@ let config = {
   autoSearch: [],
   playlistLimit: PLAYLIST_LIMIT,
   filters: defaultFilters(),
-  dailyGoalMinutes: 30,
+  dailyGoalMinutes: 0,
   dailyGoalPause: false,
   schedule: defaultSchedule(),
   mediaLinks: [],
@@ -2474,7 +2471,7 @@ const server = http.createServer(async (request, response) => {
       const schedule = scheduleInfo(config.schedule);
       // The admin page keeps showing the queue; only devices are blocked.
       const budget = viewing(deviceId);
-      const blocked = (schedule.blocked || budget.exhausted)
+      const blocked = schedule.blocked
         && !(ADMIN_TOKEN_HASH && isAdminAuthorized(request));
       const parent = ADMIN_TOKEN_HASH && isAdminAuthorized(request);
       let items = blocked ? [] : playlist
@@ -2494,7 +2491,7 @@ const server = http.createServer(async (request, response) => {
         defaultKeywords: config.defaultKeywords,
         ...budget,
         blocked,
-        blockReason: schedule.blocked ? schedule.reason : budget.exhausted ? 'daily_limit' : '',
+        blockReason: schedule.blocked ? schedule.reason : '',
         schedule
       });
       const etag = '"' + crypto.createHash('sha1').update(payload).digest('hex').slice(0, 16) + '"';

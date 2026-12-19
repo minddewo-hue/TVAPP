@@ -28,7 +28,7 @@ final class EyeBreakDialog {
         root.addView(title);
 
         TextView tip = new TextView(ctx);
-        tip.setText("已经连续看 20 分钟啦！\n站起来看看窗外远处，伸个大懒腰吧。");
+        tip.setText("已经连续看 30 分钟啦！\n站起来看看窗外远处，伸个大懒腰吧。");
         tip.setTextSize(16);
         tip.setTextColor(0xFFE5F4EE);
         tip.setGravity(Gravity.CENTER);

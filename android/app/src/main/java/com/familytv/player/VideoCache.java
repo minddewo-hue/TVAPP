@@ -14,8 +14,10 @@ import java.util.Set;
 
 final class VideoCache {
     static final long GB = 1024L * 1024 * 1024;
+    static final long AUTO_LIMIT = 0L;
     static final long WATCHED_MS = 24L * 60 * 60 * 1000;
-    private static final long RESERVE_BYTES = 512L * 1024 * 1024;
+    private static final long RESERVE_BYTES = 1536L * 1024 * 1024;
+    private static final long MAX_RESERVE_BYTES = 4L * GB;
 
     private static final Object DISK_LOCK = new Object();
     private static final Set<File> ACTIVE_PARTIALS = new HashSet<>();
@@ -33,7 +35,10 @@ final class VideoCache {
 
     private final File directory;
     volatile long limit;
+    private final Set<String> knownFiles = new HashSet<>();
     private final Set<String> favorites = new HashSet<>();
+    private final Set<String> skippedOrHard = new HashSet<>();
+    private final Set<String> resuming = new HashSet<>();
     private final java.util.Map<String,Long> watched = new java.util.HashMap<>();
     private boolean synced;
     private final String base;
@@ -104,14 +109,66 @@ final class VideoCache {
 
     void sync(java.util.List<ServerApi.PlaylistItem> items) {
         synchronized (DISK_LOCK) {
+            knownFiles.clear();
+            favorites.clear();
+            skippedOrHard.clear();
+            resuming.clear();
+            watched.clear();
             for (ServerApi.PlaylistItem item : items) {
                 String name = item.id + ".mp4";
+                knownFiles.add(name);
                 if ("like".equals(item.feedback)) favorites.add(name);
-                else favorites.remove(name);
-                if (item.played && item.completedAt > 0) watched.put(name, item.completedAt);
-                else watched.remove(name);
+                if (item.skipped || "skip".equals(item.feedback) || "hard".equals(item.feedback)) {
+                    skippedOrHard.add(name);
+                }
+                if (item.played) {
+                    watched.put(name, item.completedAt > 0 ? item.completedAt : System.currentTimeMillis());
+                } else if (item.position > 0) {
+                    resuming.add(name);
+                }
             }
             synced = true;
+        }
+    }
+
+    long safetyReserveBytes() {
+        long total = directory.getTotalSpace();
+        if (total <= 0) return RESERVE_BYTES;
+        return Math.max(RESERVE_BYTES, Math.min(MAX_RESERVE_BYTES, total / 10L));
+    }
+
+    long effectiveLimit(long currentCacheBytes) {
+        if (limit > 0) return limit;
+        long usable = Math.max(0L, directory.getUsableSpace() - safetyReserveBytes());
+        return Math.max(512L * 1024 * 1024, (currentCacheBytes + usable) * 70L / 100L);
+    }
+
+    boolean prepareSpaceForBackground(long estimatedIncoming) {
+        synchronized (DISK_LOCK) {
+            try {
+                evictForSpace(estimatedIncoming, false);
+                return true;
+            } catch (IOException error) {
+                return false;
+            }
+        }
+    }
+
+    int clearWatchedNow() {
+        synchronized (DISK_LOCK) {
+            int removed = 0;
+            File[] entries = directory.listFiles(VideoCache::isComplete);
+            if (entries != null) {
+                for (File file : entries) {
+                    String name = file.getName();
+                    if (!name.equals(pinned) && !favorites.contains(name)
+                            && (watched.containsKey(name) || skippedOrHard.contains(name)
+                            || (synced && !knownFiles.isEmpty() && !knownFiles.contains(name)))) {
+                        if (file.delete()) removed++;
+                    }
+                }
+            }
+            return removed;
         }
     }
 
@@ -245,7 +302,8 @@ final class VideoCache {
             if (total >= 0 && remaining >= 0 && remaining != total - offset) {
                 throw new IOException("Content length does not match the content range");
             }
-            if (total > limit || offset + Math.max(0, remaining) > limit) {
+            long maxAllowed = effectiveLimit(stats().bytes);
+            if (total > maxAllowed || offset + Math.max(0, remaining) > maxAllowed) {
                 throw new IOException("Video exceeds the cache limit");
             }
             if (remaining > 0) {
@@ -268,7 +326,8 @@ final class VideoCache {
         }
         boolean completed = false;
         try {
-            if (offset > limit || total > limit || cancelled.requested()) {
+            long maxAllowed = effectiveLimit(stats().bytes);
+            if (offset > maxAllowed || total > maxAllowed || cancelled.requested()) {
                 throw new IOException("Download is oversized or cancelled");
             }
             try (FileOutputStream output = new FileOutputStream(partial, append)) {
@@ -280,11 +339,11 @@ final class VideoCache {
                     if (cancelled.requested()) {
                         throw new IOException("Download cancelled");
                     }
-                    if (written + count > limit || (total >= 0 && written + count > total)) {
+                    if (written + count > maxAllowed || (total >= 0 && written + count > total)) {
                         throw new IOException("Download exceeded the expected size");
                     }
                     if (written + count > reserved) {
-                        reserved = Math.min(limit, written + 4L * 1024 * 1024);
+                        reserved = Math.min(maxAllowed, written + 4L * 1024 * 1024);
                         reserve(reserved);
                     }
                     output.write(buffer, 0, count);
@@ -336,37 +395,98 @@ final class VideoCache {
     private static class Full extends IOException {}
 
     private void reserve(long incoming) throws IOException {
+        evictForSpace(incoming, false);
+    }
+
+    private void evictForSpace(long incoming, boolean allowUnwatchedLru) throws IOException {
         synchronized (DISK_LOCK) {
-            if (incoming > limit) {
-                throw new IOException("Video exceeds the cache limit");
-            }
             File[] entries = directory.listFiles(VideoCache::isComplete);
             if (entries == null) {
                 throw new IOException("Cache is unavailable");
             }
-            Arrays.sort(entries, (first, second) -> {
-                int order = Long.compare(first.lastModified(), second.lastModified());
-                return order != 0 ? order : first.getName().compareTo(second.getName());
-            });
             long size = 0;
             for (File file : entries) {
                 size += file.length();
             }
-            // A prefetch must not displace another unwatched video in a full queue.
-            long target = limit;
+            long target = effectiveLimit(size);
+            long reserveFloor = safetyReserveBytes();
+            if (incoming > target) {
+                throw new IOException("Video exceeds the cache limit");
+            }
+
+            // P0 & P2: Always evict orphans (removed from server library) and skipped/hard items first.
+            if (synced) {
+                for (File file : entries) {
+                    if (!file.isFile()) continue;
+                    String name = file.getName();
+                    if (name.equals(pinned) || favorites.contains(name)) continue;
+                    boolean orphan = !knownFiles.isEmpty() && !knownFiles.contains(name);
+                    if (orphan || skippedOrHard.contains(name)) {
+                        long length = file.length();
+                        if (file.delete()) {
+                            size -= length;
+                        }
+                    }
+                }
+            }
+
+            if (size + incoming <= target && directory.getUsableSpace() >= reserveFloor + incoming) {
+                return;
+            }
+
+            // P1: Evict watched videos (oldest completed first).
+            java.util.List<File> watchedFiles = new java.util.ArrayList<>();
             for (File file : entries) {
-                if (size + incoming <= target && directory.getUsableSpace() >= RESERVE_BYTES + incoming) {
+                if (!file.isFile()) continue;
+                String name = file.getName();
+                if (!name.equals(pinned) && !favorites.contains(name) && watched.containsKey(name)) {
+                    watchedFiles.add(file);
+                }
+            }
+            java.util.Collections.sort(watchedFiles, (a, b) -> {
+                long ta = watched.get(a.getName());
+                long tb = watched.get(b.getName());
+                int cmp = Long.compare(ta, tb);
+                return cmp != 0 ? cmp : a.getName().compareTo(b.getName());
+            });
+            for (File file : watchedFiles) {
+                if (size + incoming <= target && directory.getUsableSpace() >= reserveFloor + incoming) {
                     return;
                 }
-                if (!file.getName().equals(pinned) && !favorites.contains(file.getName())
-                        && (incoming == 0 || watched.containsKey(file.getName()))) {
+                long length = file.length();
+                if (file.delete()) {
+                    size -= length;
+                }
+            }
+
+            if (size + incoming <= target && directory.getUsableSpace() >= reserveFloor + incoming) {
+                return;
+            }
+
+            // P3: Evict oldest LRU unwatched videos when enforcing quota shrink (incoming == 0),
+            // system disk safety floor breach, or explicit LRU eviction.
+            boolean diskLow = directory.getUsableSpace() < reserveFloor + incoming;
+            if (incoming == 0 || allowUnwatchedLru || diskLow) {
+                Arrays.sort(entries, (first, second) -> {
+                    int order = Long.compare(first.lastModified(), second.lastModified());
+                    return order != 0 ? order : first.getName().compareTo(second.getName());
+                });
+                for (File file : entries) {
+                    if (size + incoming <= target && directory.getUsableSpace() >= reserveFloor + incoming) {
+                        return;
+                    }
+                    if (!file.isFile()) continue;
+                    String name = file.getName();
+                    if (name.equals(pinned) || favorites.contains(name)) continue;
+                    if (incoming > 0 && resuming.contains(name)) continue;
                     long length = file.length();
                     if (file.delete()) {
                         size -= length;
                     }
                 }
             }
-            if (size + incoming > limit || directory.getUsableSpace() < RESERVE_BYTES + incoming) {
+
+            if (size + incoming > target || directory.getUsableSpace() < reserveFloor + incoming) {
                 throw new Full();
             }
         }

@@ -23,7 +23,7 @@ import java.util.concurrent.ExecutorService;
  */
 final class IdleCacheManager {
     private static final String TAG = "IdleCacheManager";
-    private static final int MAX_AUTO_CACHE_ITEMS = 120;
+    private static final long BACKGROUND_HEADROOM_BYTES = 200L * 1024 * 1024;
 
     interface Host {
         boolean isIdleForCaching();
@@ -86,7 +86,10 @@ final class IdleCacheManager {
             boolean success = false;
             boolean yielded = false;
             try {
-                if (store.stats().bytes >= store.limit * 95 / 100) return;
+                // Proactively evict orphans, skipped, and watched videos if space is tight.
+                if (!store.prepareSpaceForBackground(BACKGROUND_HEADROOM_BYTES)) {
+                    return;
+                }
                 List<ServerApi.PlaylistItem> queue = buildPriorityQueue(items);
                 long now = SystemClock.elapsedRealtime();
                 for (ServerApi.PlaylistItem item : queue) {
@@ -211,10 +214,10 @@ final class IdleCacheManager {
             sortShorterFirst(bucket);
         }
         int round = 0;
-        while (queue.size() < MAX_AUTO_CACHE_ITEMS) {
+        while (true) {
             boolean any = false;
             for (List<ServerApi.PlaylistItem> bucket : byTopic.values()) {
-                if (round < bucket.size() && queue.size() < MAX_AUTO_CACHE_ITEMS) {
+                if (round < bucket.size()) {
                     queue.add(bucket.get(round));
                     any = true;
                 }

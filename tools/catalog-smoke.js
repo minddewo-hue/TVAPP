@@ -41,5 +41,5 @@ const history = {a:{days:{today:{ms:45000}}},b:{days:{today:{ms:15000}}},c:{days
 const config = {dailyGoalMinutes:1,dailyGoalPause:true,extraTime:{one:{date:'yesterday',minutes:10}}};
 const budget = allowance(config,history,id=>id==='c'?'two':'one','one','today');
 assert.equal(budget.todayWatchMs,60000);
-assert.ok(budget.exhausted);
+assert.equal(budget.exhausted,false);
 console.log('catalog-smoke: ok');
