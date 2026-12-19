@@ -50,21 +50,45 @@ async function main() {
     }, { id: '7', title: '我的世界红石电路原理科普' }, profile, 'fast');
     assert.equal(strongGameBridge.decision, 'allow');
 
-    // 4. Entertainment cap in nutrition-balanced rank
+    // 4. Stage-adaptive entertainment mix in rank (icebreak allows more hooks, growth caps at <=2)
     const pool = [
       ...Array.from({ length: 10 }, (_, i) => ({
-        id: 'ent-' + i, title: '经典动画故事 ' + i, duration: 600, provider: 'bilibili', updatedAt: 1000 + i
+        id: 'ent-' + i, title: '经典动画故事 ' + i, duration: 480, provider: 'bilibili', updatedAt: 1000 + i
       })),
       ...Array.from({ length: 6 }, (_, i) => ({
         id: 'sci-' + i, title: '物理科学实验 ' + i, duration: 600, provider: 'bilibili', updatedAt: 1000 + i
       })),
       ...Array.from({ length: 6 }, (_, i) => ({
         id: 'code-' + i, title: 'Scratch编程逻辑 ' + i, duration: 600, provider: 'youtube', updatedAt: 1000 + i
-      }))
+      })),
+      { id: 'drill-1', title: '新版外研三下英语课文动画1-3单元-磨耳朵-跟读练习', duration: 600, provider: 'douyin', updatedAt: 5000 }
     ];
-    const ranked = catalog.rank(pool, profile, {}, 1800000);
-    const top12Ent = ranked.slice(0, 12).filter(i => i.topic === '健康好故事').length;
-    assert.ok(top12Ent <= 2, `Expected <=2 entertainment items in top picks, got ${top12Ent}`);
+    const rankedGrowth = catalog.rank(pool, { ...profile, guidanceStage: 'growth' }, {}, 1800000);
+    const top12EntGrowth = rankedGrowth.slice(0, 12).filter(i => i.topic === '健康好故事').length;
+    assert.ok(top12EntGrowth <= 2, `Expected <=2 entertainment items in growth stage, got ${top12EntGrowth}`);
+
+    const rankedIcebreak = catalog.rank(pool, { ...profile, guidanceStage: 'icebreak' }, {}, 1800000);
+    const top12EntIcebreak = rankedIcebreak.slice(0, 12).filter(i => i.topic === '健康好故事').length;
+    assert.ok(top12EntIcebreak >= 4 && top12EntIcebreak <= 6, `Expected 4-6 fun items in icebreak stage, got ${top12EntIcebreak}`);
+    const drillInIcebreak = rankedIcebreak.find(i => i.id === 'drill-1');
+    assert.equal(drillInIcebreak.schoolish, true);
+    assert.equal(drillInIcebreak.featured, false);
+
+    // 4b. Implicit behavior analysis: loved vs bounced + auto stage progression
+    smart.recordHistory('dev-1', { id: 'v-loved', title: '第46集 机械轮轴物理原理动画', duration: 180, author: '科普动画' }, {
+      watchedMs: 175000, completedAt: Date.now(), lastAt: Date.now(), playCount: 1
+    });
+    smart.recordHistory('dev-1', { id: 'v-bounced', title: '外研版三年级英语课文跟读', duration: 600, author: '课文号' }, {
+      watchedMs: 5000, lastAt: Date.now(), playCount: 1
+    });
+    const behavior = smart.analyzeBehavior('dev-1', profile, catalog.describe);
+    assert.equal(behavior.effectiveStage, 'icebreak');
+    assert.equal(behavior.lovedItems.length, 1);
+    assert.equal(behavior.lovedItems[0].id, 'v-loved');
+    assert.equal(behavior.bouncedItems.length, 1);
+    assert.equal(behavior.bouncedItems[0].id, 'v-bounced');
+    assert.ok((behavior.topicScores['逻辑与造物'] || 0) > 0);
+    assert.ok((behavior.topicScores['英语大冒险'] || 0) < 0);
 
     // 5. Series aggregation
     const seriesList = catalog.buildSeriesList([

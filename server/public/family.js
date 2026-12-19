@@ -6,6 +6,12 @@ const button = (op,text,symbol='',style='',disabled=false)=>`<button data-op="${
 const mins = ms=>Math.round(ms/60000);
 const tabs = [['今天','House'],['选片','Clapperboard'],['规则','SlidersHorizontal'],['我的','UserRound']];
 const feedback = {like:'喜欢',skip:'不感兴趣',hard:'太难了'};
+const stageLabels = {
+  auto: '自动演进（按观看进度）',
+  icebreak: '破冰适应（轻松好玩为主）',
+  explore: '兴趣探索（趣味与拓展均衡）',
+  growth: '深度成长（科普与长片为主）'
+};
 let tab=0,filter=0,deviceId='',current,library,settings,weekly,passport,digest,seedList,busy=false,revision=0,timer;
 let author;
 let visibleCount=24;
@@ -129,6 +135,7 @@ function rules() {
     ${check('autoGrade','按生日推算年级',p.autoGrade)}
     ${field('grade','年级',p.grade)}
     ${field('interests','兴趣（逗号分隔）',p.interests.join('，'))}
+    <label>内容引导阶段<select name="guidanceStage">${Object.entries(stageLabels).map(([val,label])=>`<option value="${val}" ${(p.guidanceStage||'auto')===val?'selected':''}>${label}</option>`).join('')}</select></label>
     <h2>主题难度</h2>${library.topics.map((topic,i)=>`<label>${esc(topic)}<select name="level${i}">${['轻松','适中','挑战'].map((label,j)=>`<option value="${j-1}" ${(library.levels[topic]||0)===j-1?'selected':''}>${label}</option>`).join('')}</select></label>`).join('')}</section>
   <section><h2>全家观看时间</h2>
     ${field('minutes','每天分钟数 · 0 不限',settings.dailyGoalMinutes,'number','min="0" max="600" required')}
@@ -149,7 +156,15 @@ function mine() {
     ${lines((passport.topics||[]).map(t=>[t.topic,`Lv.${t.level} · ${t.stars} 星`]))}
     ${(passport.completedSeries||[]).length?'<h3>系列完结勋章</h3>'+lines(passport.completedSeries.map(b=>['★ '+b.label,b.topic])):''}
     </section>`:'';
+  const ins=library.insights;
+  const insightBox=ins?`<section><h2>真实兴趣雷达 · ${esc(stageLabels[ins.effectiveStage]||ins.effectiveStage)}</h2>
+    <p>已完整看完 ${ins.completedCount||0} 部 · 系统会顺着爱看的延伸，自动避开秒退类型</p>
+    ${Object.keys(ins.topicScores||{}).length?'<h3>主题真实亲和度</h3>'+lines(Object.entries(ins.topicScores).sort((a,b)=>b[1]-a[1]).map(([t,v])=>[t,(v>0?'+':'')+v+' 分'])):''}
+    ${(ins.lovedItems||[]).length?'<h3>最近完整看完 / 喜欢</h3>'+lines(ins.lovedItems.map(i=>[i.title,Math.round((i.completion||0)*100)+'%'])):''}
+    ${(ins.bouncedItems||[]).length?'<h3>点开不久就退出（系统将避开同类）</h3>'+lines(ins.bouncedItems.map(i=>[i.title,'看了 '+i.watchedSec+' 秒'])):''}
+    </section>`:'';
   return `<div class="row"><h1>近七天</h1><a href="/advanced">${icon('Settings')}高级设置</a></div>
+    ${insightBox}
     ${passportBox}
     <div class="columns"><section><h2>观看 ${mins(days.reduce((sum,d)=>sum+d.ms,0))} 分钟 · 到点停止 ${days.reduce((sum,d)=>sum+d.stops,0)} 次</h2>
     <div class="chart">${days.map(d=>`<div>${mins(d.ms)}<i style="height:${Math.max(2,d.ms/peak*130)}px"></i>${esc(d.date.slice(5))}</div>`).join('')}</div>
@@ -190,7 +205,8 @@ async function save(f) {
   if(schedule.weekdayStart>=schedule.weekdayEnd||schedule.weekendStart>=schedule.weekendEnd||
     schedule.bedtime<=schedule.weekdayStart||schedule.bedtime<=schedule.weekendStart) throw Error('结束和睡觉时间需晚于开始时间');
   const profile={age:Number(f.age.value),birthDate:f.birthDate.value,autoAge:true,autoGrade:f.autoGrade.checked,
-    grade:f.grade.value,interests:f.interests.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean)};
+    grade:f.grade.value,guidanceStage:f.guidanceStage?f.guidanceStage.value:'auto',
+    interests:f.interests.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean)};
   const levels=Object.fromEntries(library.topics.map((t,i)=>[t,Number(f['level'+i].value)]));
   await api('smart/config',library.defaultProfile?{profile}:{profiles:{[library.profile.id]:profile}});
   await api('catalog',{levels});

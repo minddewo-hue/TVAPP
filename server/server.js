@@ -2412,14 +2412,23 @@ const server = http.createServer(async (request, response) => {
           trusted:policy.series.includes(catalog.describe(item).seriesKey)};
       });
       const budget = viewing(device);
+      const behavior = smart.analyzeBehavior(device, profile, catalog.describe);
       return sendJson(response, 200, {
         profile, budget, levels:policy.levels, topics:catalog.topics, subscriptions:config.subscriptions,
+        insights: {
+          configuredStage: behavior.configuredStage,
+          effectiveStage: behavior.effectiveStage,
+          completedCount: behavior.completedCount,
+          lovedItems: behavior.lovedItems.slice(0, 5),
+          bouncedItems: behavior.bouncedItems.slice(0, 5),
+          topicScores: behavior.topicScores
+        },
         timeRequest:Date.now()-timeRequests.get(device)?.at<600000?timeRequests.get(device).reason:'',
         pairing:{required:config.pairing.required,locked:PUBLIC_MODE,ids:Object.keys(config.pairing.keys),
           pending:[...pairingRequests].filter(([,v])=>Date.now()-v.at<180000)
             .map(([id,v])=>({id,ip:v.ip,code:v.digest.slice(0,6)}))},
         defaultProfile:profile.id===smart.config.profile.id,
-        items:catalog.rank(items, profile, policy, budget.dailyGoalMinutes * 60000 - budget.todayWatchMs)
+        items:catalog.rank(items, profile, policy, budget.dailyGoalMinutes * 60000 - budget.todayWatchMs, behavior)
       });
     }
     if (route === 'POST /api/catalog') {
@@ -2479,8 +2488,10 @@ const server = http.createServer(async (request, response) => {
         .filter(item => parent || canPlay(item, deviceId))
         .map(item => publicItem(item, deviceId));
       if (!parent) {
-        items = catalog.rank(items, smart.profileFor(deviceId), config.catalog,
-          budget.dailyGoalMinutes * 60000 - budget.todayWatchMs);
+        const deviceProfile = smart.profileFor(deviceId);
+        const behavior = smart.analyzeBehavior(deviceId, deviceProfile, catalog.describe);
+        items = catalog.rank(items, deviceProfile, config.catalog,
+          budget.dailyGoalMinutes * 60000 - budget.todayWatchMs, behavior);
         for (const item of items) {
           delete item.playedBy;
           delete item.pageUrl;
@@ -3488,6 +3499,7 @@ async function main() {
     dataDir: DATA_DIR,
     cacheDir: CACHE_DIR,
     search: searchLibrary,
+    describeItem: catalog.describe,
     refillQueries: catalog.refillQueries,
     blocked: id => config.catalog.decisions[id] === 'block',
     availableForHome: (item,device) => item.duration>=120 && item.duration<=5400

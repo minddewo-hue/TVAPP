@@ -1,26 +1,45 @@
 'use strict';
 
+const { isSchoolishContent } = require('../services/review/rules-l1');
+
 const themes = [
   ['太空探索', /太空|宇宙|天文|太阳系|航天|火星|火箭/],
   ['自然世界', /自然|动物|地球|海洋|星球|恐龙|森林|生物/],
   ['逻辑与造物', /编程|scratch|python|红石|电路|逻辑|数学|推理|谜题|乐高|机械|造桥|沙盒|物理引擎/],
-  ['科学实验室', /实验|科普|科学|物理|化学|原理|发明|机器人|航空|微观/],
+  ['科学实验室', /实验|科普|科学|物理|化学|原理|发明|机器人|航空|微观|魔术/],
   ['历史与地理', /历史|地理|朝代|古代|成语|战役|文明|国家|地图|探索|人文/],
   ['英语大冒险', /英语|英文|拼读|双语|english|phonics/i],
   ['运动与动手', /绘画|手工|折纸|音乐|艺术|篮球|足球|跳绳|体育|运动|木工|纸飞机/],
-  ['健康好故事', /动画|故事|绘本|童话|寓言|名著|侦探/]
+  ['健康好故事', /动画|故事|绘本|童话|寓言|名著|侦探|冒险/]
 ];
 
 const searches = {
-  太空探索: ['太阳系探秘纪录片', '火星探测航天科普', '宇宙天文科普动画'],
-  自然世界: ['海洋地球自然纪录片', '动物世界自然科普', '恐龙森林纪录片'],
-  逻辑与造物: ['Scratch编程做小游戏', '我的世界红石电路原理科普', '趣味数学逻辑推理动画'],
-  科学实验室: ['趣味物理科学实验讲解', '机械齿轮工程原理科普', '生活里的化学实验科普'],
-  历史与地理: ['中国地理探险动画', '中国历史故事动画', '成语典故动画'],
-  英语大冒险: ['英语绘本侦探故事', '双语科普动画', '英文分级阅读故事'],
-  运动与动手: ['纸飞机空气动力学折纸', '少儿篮球基础动作教学', '手工创意科学小制作'],
-  健康好故事: ['经典侦探推理动画', '名著改编儿童动画', '高分国产动画故事']
+  太空探索: ['太阳系探秘纪录片', '火星探测航天科普动画', '宇宙黑洞火箭趣味科普'],
+  自然世界: ['恐龙奇观趣味动画', '动物世界搞笑奇趣瞬间', '海洋地球自然纪录片'],
+  逻辑与造物: ['乐高机械创意机关搭建', '我的世界红石电路原理科普', 'Scratch编程做小游戏'],
+  科学实验室: ['趣味物理科学小实验', '神奇魔术背后的科学原理', '生活里的化学实验科普'],
+  历史与地理: ['中国历史趣味动画故事', '世界地理探险奇观', '古代发明与战役动画'],
+  英语大冒险: ['趣味英语冒险动画故事', '双语科普动画短片', '原版英语绘本侦探故事'],
+  运动与动手: ['纸飞机空气动力学折纸', '创意手工科学小制作', '青少年篮球足球精彩技巧'],
+  健康好故事: ['高分儿童侦探推理动画', '优质国产冒险动画故事', '经典名著改编儿童动画']
 };
+
+const HOOK_HINT = /(动画故事|侦探|冒险|搞笑|奇趣|魔术|乐高|折纸|纸飞机|创意搭建|多米诺|精彩集锦|定格动画|恐龙日记)/i;
+const DEPTH_HINT = /(纪录片|全集|完整版|原理深度|系统课程|教程|编程入门)/i;
+
+function inferTier(item, info) {
+  const explicit = item?.verdict?.tier;
+  if (['hook', 'bridge', 'depth'].includes(explicit)) return explicit;
+  const title = String(item?.title || '');
+  const topic = info?.topic || '';
+  if (topic === '健康好故事' || topic === '运动与动手' || HOOK_HINT.test(title)) return 'hook';
+  if (DEPTH_HINT.test(title) || Number(item?.duration) > 1500) return 'depth';
+  return 'bridge';
+}
+
+function isSchoolish(item) {
+  return Boolean(item?.verdict?.schoolish) || isSchoolishContent(item);
+}
 
 function cleanTitle(raw) {
   return String(raw || '')
@@ -31,17 +50,25 @@ function cleanTitle(raw) {
     .trim() || String(raw || '').trim();
 }
 
-function refillQueries(items, profile) {
+function refillQueries(items, profile, behavior = null) {
   const counts = new Map(themes.map(([name]) => [name, 0]));
   for (const item of items) {
     const { topic } = describe(item);
     if (counts.has(topic)) counts.set(topic, counts.get(topic) + 1);
   }
-  const grade = profile.grade || '小学';
-  return [...counts].sort((a, b) => a[1] - b[1]).map(([name]) =>
-    searches[name].map(term => (term.includes('Scratch') || term.includes('我的世界') ? term : grade + term))
-      .filter(query => !profile.avoidTopics.some(word => query.includes(word)))
-  );
+  const topicScores = behavior?.topicScores || {};
+  const stage = behavior?.effectiveStage || 'explore';
+  return [...counts]
+    .sort((a, b) => {
+      // Combine inventory need with real child affinity (avoid refilling strongly bounced topics first)
+      const scoreA = a[1] - (topicScores[a[0]] || 0) * 3 - (stage === 'icebreak' && a[0] === '健康好故事' ? 6 : 0);
+      const scoreB = b[1] - (topicScores[b[0]] || 0) * 3 - (stage === 'icebreak' && b[0] === '健康好故事' ? 6 : 0);
+      return scoreA - scoreB;
+    })
+    .map(([name]) =>
+      searches[name]
+        .filter(query => !(profile.avoidTopics || []).some(word => query.includes(word)))
+    );
 }
 
 function describe(item) {
@@ -86,7 +113,7 @@ function playable(reason) {
   return ['家庭片库', '信任系列', '智能通过', '家长批准'].includes(reason);
 }
 
-function rank(items, profile, policy, remaining) {
+function rank(items, profile, policy, remaining, behavior = null) {
   const signals = policy.signals?.[profile.id] || {};
   const likes = new Set(), difficult = new Set();
   for (const item of items) {
@@ -94,45 +121,135 @@ function rank(items, profile, policy, remaining) {
     if (value === 'like') likes.add(describe(item).topic);
     if (value === 'hard') difficult.add(describe(item).topic);
   }
+
+  const stage = behavior?.effectiveStage
+    || (['icebreak', 'explore', 'growth'].includes(profile?.guidanceStage) ? profile.guidanceStage : 'explore');
+  const topicScores = behavior?.topicScores || {};
+  const authorScores = behavior?.authorScores || {};
+  const itemBehavior = behavior?.itemBehavior || {};
+
+  // Track series the child has engaged with so the next unwatched episode gets boosted
+  const lovedSeries = new Map();
+  for (const item of items) {
+    const info = describe(item);
+    if (!info.seriesKey) continue;
+    const beh = itemBehavior[item.id];
+    const liked = signals[item.id]?.value === 'like' || beh?.signal === 'loved' || item.played;
+    if (liked) {
+      const prev = lovedSeries.get(info.seriesKey) || 0;
+      lovedSeries.set(info.seriesKey, Math.max(prev, info.episode || 0));
+    }
+  }
+
+  const tierBonusMap = {
+    icebreak: { hook: 7, bridge: 4, depth: -3 },
+    explore: { hook: 4, bridge: 6, depth: 2 },
+    growth: { hook: 1, bridge: 5, depth: 6 }
+  }[stage] || { hook: 4, bridge: 6, depth: 2 };
+
+  const schoolishPenalty = stage === 'icebreak' ? -26 : stage === 'explore' ? -15 : -5;
+
   const entries = items.map(item => {
     const info = describe(item);
+    const tier = inferTier(item, info);
+    const schoolish = isSchoolish(item);
     const feedback = signals[item.id]?.value || '';
-    const interest = profile.interests.some(text => item.title.includes(text)
+    const beh = itemBehavior[item.id];
+    const bounced = beh?.signal === 'bounced';
+    const interest = (profile.interests || []).some(text => item.title.includes(text)
       || info.topic.includes(text.slice(0, 2)));
     const fits = item.duration > 0 && item.duration * 1000 - (item.position || 0) + 60000 <= remaining;
-    // Golden duration for 9-year-old focus building: 6~22 minutes
-    const complete = item.duration >= 360 && item.duration <= 1320;
+
+    // Stage-adaptive duration preference: shorter high-energy clips in icebreak, longer in growth
+    let durationBonus = 0;
     const extra = !item.duration || item.duration < 120 || item.duration > 5400;
+    if (extra) {
+      durationBonus = -20;
+    } else if (stage === 'icebreak') {
+      durationBonus = item.duration >= 180 && item.duration <= 660 ? 7
+        : item.duration <= 960 ? 3 : -4;
+    } else if (stage === 'explore') {
+      durationBonus = item.duration >= 360 && item.duration <= 1320 ? 7
+        : item.duration >= 180 && item.duration < 360 ? 3 : 0;
+    } else {
+      durationBonus = item.duration >= 360 && item.duration <= 1500 ? 7 : 0;
+    }
+
     const target = (profile.age ?? profile.ageMin) + (policy.levels?.[info.topic] || 0)
       - Number(difficult.has(info.topic));
     const difficulty = Math.max(0, (item.verdict?.ageMin ?? 0) - target + 1);
-    const growthBonus = Number(item.verdict?.scores?.growthValue) >= 4 ? 3 : 0;
-    const score = (item.position > 0 ? 100 : 0) + (feedback === 'like' ? 12 : feedback ? -30 : 0)
-      + (likes.has(info.topic) ? 3 : 0) + (interest ? 4 : 0) + (fits ? 5 : 0)
-      + (complete ? 7 : extra ? -20 : 0) + growthBonus - difficulty * 4;
-    const reason = item.position ? '继续观看' : feedback === 'like' ? '我的收藏'
-      : interest || likes.has(info.topic) ? '符合兴趣' : fits ? '时间合适' : '探索新主题';
+    const growthBonus = stage === 'growth' && Number(item.verdict?.scores?.growthValue) >= 4 ? 3
+      : stage !== 'icebreak' && Number(item.verdict?.scores?.growthValue) >= 4 ? 1 : 0;
+    const appealBonus = Number(item.verdict?.scores?.appeal) >= 4
+      ? (stage === 'icebreak' ? 5 : 3) : 0;
+    const topicAffinity = Math.max(-10, Math.min(12, (topicScores[info.topic] || 0) * 2));
+    const authorAffinity = Math.max(-8, Math.min(8, (authorScores[item.author] || 0) * 1.5));
+    const isSeriesNext = Boolean(
+      info.seriesKey && !item.played && lovedSeries.has(info.seriesKey)
+      && (info.episode === 0 || info.episode > lovedSeries.get(info.seriesKey))
+    );
+    const seriesBonus = isSeriesNext ? 14 : 0;
+    const tierBonus = tierBonusMap[tier] || 0;
+
+    const score = (item.position > 0 ? 100 : 0)
+      + (feedback === 'like' ? 12 : feedback ? -30 : 0)
+      + (bounced ? -24 : 0)
+      + (likes.has(info.topic) ? 3 : 0)
+      + (interest ? 4 : 0)
+      + (fits ? 5 : 0)
+      + durationBonus
+      + growthBonus
+      + appealBonus
+      + tierBonus
+      + topicAffinity
+      + authorAffinity
+      + seriesBonus
+      + (schoolish ? schoolishPenalty : 0)
+      - difficulty * 4;
+
+    const isBlindBox = Object.keys(topicScores).length > 0
+      && topicScores[info.topic] === undefined
+      && !schoolish && !bounced;
+    const reason = item.position ? '继续观看'
+      : feedback === 'like' ? '我的收藏'
+      : isSeriesNext ? '追更下一集'
+      : (topicAffinity >= 3 || authorAffinity >= 3) ? '猜你爱看'
+      : isBlindBox ? '新奇盲盒'
+      : interest || likes.has(info.topic) ? '符合兴趣'
+      : fits ? '时间合适' : '探索新主题';
+
     return {
       item: {
         ...item,
         ...info,
+        tier,
+        schoolish,
         feedback,
         reason,
-        featured: !extra && !item.skipped && !['skip', 'hard'].includes(feedback) && (remaining <= 0 || fits)
+        featured: !extra && !item.skipped && !bounced && !['skip', 'hard'].includes(feedback)
+          && !(stage === 'icebreak' && schoolish)
+          && (remaining <= 0 || fits)
       },
       score
     };
   }).sort((a, b) => b.score - a.score || b.item.updatedAt - a.item.updatedAt);
 
-  // Nutrition-balanced picks: cover distinct topics & providers per wave, cap pure entertainment
+  // Stage-adaptive balanced picks: more fun hooks in icebreak, gradual shift to bridge & depth, plus blind-box slots
+  const maxEntertainment = stage === 'icebreak' ? 6 : stage === 'explore' ? 4 : 2;
   const picks = new Set(), series = new Set();
   let entertainmentCount = 0;
+
+  // Reserve up to 2 blind-box discovery slots when child already has watch history
+  const hasHistory = Object.keys(topicScores).length > 0;
+  const blindBoxTargets = hasHistory ? 2 : 0;
+  let blindBoxPicked = 0;
+
   while (picks.size < 16) {
     const topics = new Set();
     const providers = new Set();
     const eligible = item => item.featured && !item.position && !item.played
       && !picks.has(item) && !topics.has(item.topic) && !(item.seriesKey && series.has(item.seriesKey))
-      && (item.topic !== '健康好故事' || entertainmentCount < 2);
+      && (item.topic !== '健康好故事' || entertainmentCount < maxEntertainment);
     for (const { item } of entries) {
       if (!eligible(item)) continue;
       const alternate = providers.has(item.provider) && item.feedback !== 'like'
@@ -143,8 +260,19 @@ function rank(items, profile, policy, remaining) {
       providers.add(pick.provider);
       if (pick.seriesKey) series.add(pick.seriesKey);
       if (pick.topic === '健康好故事') entertainmentCount += 1;
+      if (pick.reason === '新奇盲盒') blindBoxPicked += 1;
       picks.add(pick);
       if (picks.size === 16) break;
+    }
+    // Inject a blind-box item if we have room and haven't met the discovery quota
+    if (picks.size < 16 && blindBoxPicked < blindBoxTargets) {
+      const box = entries.find(({ item }) => item.featured && !item.position && !item.played
+        && !picks.has(item) && item.reason === '新奇盲盒' && !(item.seriesKey && series.has(item.seriesKey)));
+      if (box) {
+        picks.add(box.item);
+        if (box.item.seriesKey) series.add(box.item.seriesKey);
+        blindBoxPicked += 1;
+      }
     }
     if (!topics.size) break;
   }
@@ -195,6 +323,8 @@ function buildSeriesList(items) {
 module.exports = {
   describe,
   cleanTitle,
+  inferTier,
+  isSchoolish,
   admission,
   playable,
   rank,

@@ -32,8 +32,18 @@ const GAME_BRIDGE_QUERIES = [
   '小学生 逻辑思维 推理谜题 动画'
 ];
 
+const ICEBREAK_QUERIES = [
+  '高分儿童侦探推理动画',
+  '恐龙动物奇观动画',
+  '神奇魔术背后的科学原理',
+  '乐高机械创意机关搭建',
+  '动物世界搞笑奇趣瞬间',
+  '创意手工纸飞机折纸'
+];
+
 module.exports = {
   YOUTUBE_SEEDS,
   BILIBILI_SEEDS,
-  GAME_BRIDGE_QUERIES
+  GAME_BRIDGE_QUERIES,
+  ICEBREAK_QUERIES
 };
