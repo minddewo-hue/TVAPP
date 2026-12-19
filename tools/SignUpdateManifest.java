@@ -14,7 +14,8 @@ final class SignUpdateManifest {
         Path apk = Path.of(args[0]);
         int versionCode = Integer.parseInt(args[1]);
         String versionName = args[2];
-        if (versionCode < 1 || !versionName.matches("[0-9]+(?:\\.[0-9]+){1,3}")) {
+        String packageName = args.length > 5 && !args[5].isBlank() ? args[5] : "com.familytv.player";
+        if (versionCode < 1 || !versionName.matches("[0-9]+(?:\\.[0-9]+){1,3}(?:-[A-Za-z0-9.]+)?")) {
             throw new IllegalArgumentException("Invalid version");
         }
         long size = Files.size(apk);
@@ -24,7 +25,7 @@ final class SignUpdateManifest {
         PrivateKey key = (PrivateKey) keys.getKey("androiddebugkey", "android".toCharArray());
         Signature signature = Signature.getInstance("SHA256withRSA");
         signature.initSign(key);
-        String payload = "com.familytv.player\n" + versionCode + "\n" + versionName
+        String payload = packageName + "\n" + versionCode + "\n" + versionName
                 + "\n" + size + "\n" + sha256 + "\n";
         signature.update(payload.getBytes(StandardCharsets.UTF_8));
         String encoded = Base64.getEncoder().encodeToString(signature.sign());

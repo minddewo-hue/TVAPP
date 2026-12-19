@@ -30,16 +30,24 @@ import java.util.concurrent.Executors;
 @SuppressWarnings("deprecation")
 final class AppUpdater {
     private static final String TAG = "FamilyTvUpdate";
-    private static final String ORIGIN = BuildConfig.UPDATE_ORIGIN;
-    private static final String ROOT = "/updates/family-tv/";
+    private static final String FALLBACK_ORIGIN = BuildConfig.UPDATE_ORIGIN;
     private static final long MAX_APK = 50L * 1024 * 1024;
+    private static final long AUTO_CHECK_INTERVAL_MS = 30L * 60 * 1000;
     private static final Executor WORKER = Executors.newSingleThreadExecutor();
 
     private final PlayerActivity activity;
+    private final android.os.Handler scheduler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable autoCheckTask = new Runnable() {
+        @Override public void run() {
+            if (closed) return;
+            check(false);
+            scheduler.postDelayed(this, AUTO_CHECK_INTERVAL_MS);
+        }
+    };
     private boolean busy;
     private boolean waitingForPermission;
     private boolean installReady;
-    private boolean prompted;
+    private int promptedVersionCode;
     private boolean closed;
     private AlertDialog prompt;
 
@@ -47,8 +55,25 @@ final class AppUpdater {
         this.activity = activity;
     }
 
+    private String updateOrigin() {
+        String base = activity.serverBaseUrl();
+        if (base != null && !base.trim().isEmpty()) {
+            return base.trim().replaceAll("/+$", "");
+        }
+        return FALLBACK_ORIGIN == null ? "" : FALLBACK_ORIGIN.trim().replaceAll("/+$", "");
+    }
+
+    private String updateChannel() {
+        return activity.getPackageName().endsWith(".test") ? "family-tv-phone" : "family-tv";
+    }
+
+    private String updateRoot() {
+        return "/updates/" + updateChannel() + "/";
+    }
+
     void check(boolean manual) {
-        if (ORIGIN.isEmpty() || closed || busy || waitingForPermission || installReady || (prompt != null && prompt.isShowing())) {
+        String origin = updateOrigin();
+        if (origin.isEmpty() || closed || busy || waitingForPermission || installReady || (prompt != null && prompt.isShowing())) {
             return;
         }
         busy = true;
@@ -56,7 +81,7 @@ final class AppUpdater {
             Release release = null;
             boolean failed = false;
             try {
-                release = readRelease();
+                release = readRelease(origin);
             } catch (Exception error) {
                 failed = true;
             }
@@ -67,7 +92,7 @@ final class AppUpdater {
                 if (closed) return;
                 if (result == null) {
                     if (manual) toast(error ? R.string.update_check_failed : R.string.update_current);
-                } else if (manual || !prompted) {
+                } else if (manual || result.versionCode > promptedVersionCode) {
                     if (activity.hasWindowFocus()) offer(result);
                     else pendingRelease = result;
                 }
@@ -89,6 +114,8 @@ final class AppUpdater {
     }
 
     void resume() {
+        scheduler.removeCallbacks(autoCheckTask);
+        scheduler.postDelayed(autoCheckTask, AUTO_CHECK_INTERVAL_MS);
         if (waitingForPermission) {
             waitingForPermission = false;
             if (activity.getPackageManager().canRequestPackageInstalls()) launchInstaller();
@@ -101,12 +128,13 @@ final class AppUpdater {
 
     void close() {
         closed = true;
+        scheduler.removeCallbacks(autoCheckTask);
         if (prompt != null) prompt.dismiss();
     }
 
     private void offer(Release release) {
         if (prompt != null && prompt.isShowing()) return;
-        prompted = true;
+        promptedVersionCode = release.versionCode;
         prompt = new AlertDialog.Builder(activity).setTitle(R.string.update_available)
                 .setMessage(activity.getString(R.string.update_summary, release.versionName))
                 .setNegativeButton(R.string.update_later, null)
@@ -191,8 +219,8 @@ final class AppUpdater {
         }
     }
 
-    private Release readRelease() throws Exception {
-        HttpURLConnection connection = connect(ROOT + "version.json");
+    private Release readRelease(String origin) throws Exception {
+        HttpURLConnection connection = connect(origin, updateRoot() + "version.json");
         try (InputStream input = connection.getInputStream()) {
             ByteArrayOutputStream body = new ByteArrayOutputStream();
             byte[] buffer = new byte[2048];
@@ -203,7 +231,7 @@ final class AppUpdater {
             JSONObject json = new JSONObject(new String(body.toByteArray(), StandardCharsets.UTF_8));
             Release release = new Release(json.getInt("versionCode"), json.getString("versionName"),
                     json.getLong("size"), json.getString("sha256"));
-            if (release.versionCode <= 0 || !release.versionName.matches("[0-9]+(?:\\.[0-9]+){1,3}")
+            if (release.versionCode <= 0 || !release.versionName.matches("[0-9]+(?:\\.[0-9]+){1,3}(?:-[A-Za-z0-9.]+)?")
                     || release.size <= 0 || release.size > MAX_APK
                     || !release.sha256.matches("[0-9a-f]{64}")) throw new IOException("Invalid release");
             PackageInfo installed = installed();
@@ -225,7 +253,7 @@ final class AppUpdater {
         File directory = destination.getParentFile();
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Update directory unavailable");
         File partial = new File(directory, "download.part.apk");
-        HttpURLConnection connection = connect(ROOT + "family-tv-" + release.versionCode + ".apk");
+        HttpURLConnection connection = connect(updateOrigin(), updateRoot() + updateChannel() + "-" + release.versionCode + ".apk");
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             long total = 0;
@@ -265,8 +293,8 @@ final class AppUpdater {
         return info.signatures[0].toByteArray();
     }
 
-    private static HttpURLConnection connect(String path) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(ORIGIN + path).openConnection();
+    private static HttpURLConnection connect(String origin, String path) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(origin + path).openConnection();
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(6000);
         connection.setReadTimeout(10000);
