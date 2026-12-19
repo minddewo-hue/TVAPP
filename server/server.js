@@ -6,7 +6,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawn, execFile } = require('node:child_process');
+const { spawn, execFile, execFileSync } = require('node:child_process');
 const { promisify } = require('node:util');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
@@ -184,6 +184,33 @@ const MEDIA_MIME = {
 const MEDIA_ID_RE = /^(?:local|link)-[a-f0-9]{16}$/;
 const ITEM_ID_RE = /^(?:\d{8,25}|local-[a-f0-9]{16}|link-[a-f0-9]{16})$/;
 let FFPROBE_PATH = process.env.FFPROBE_PATH || 'ffprobe';
+let cachedProxy = null;
+let cachedProxyAt = 0;
+
+function systemProxy() {
+  const envProxy = (process.env.MEDIA_PROXY || process.env.HTTPS_PROXY
+    || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '').trim();
+  if (envProxy) return envProxy;
+  if (process.platform !== 'win32') return '';
+  if (cachedProxy !== null && Date.now() - cachedProxyAt < 60000) return cachedProxy;
+  cachedProxy = '';
+  try {
+    const output = execFileSync('reg', ['query',
+      'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
+    { encoding: 'utf8', windowsHide: true, timeout: 4000 });
+    const enabled = /ProxyEnable\s+REG_DWORD\s+0x1/i.test(output);
+    const server = /ProxyServer\s+REG_SZ\s+(\S+)/i.exec(output)?.[1] || '';
+    if (enabled && server) {
+      const entry = server.split(';').find(part => /^https=/i.test(part))
+        || server.split(';').find(part => /^http=/i.test(part))
+        || server;
+      cachedProxy = entry.replace(/^https?=/i, '');
+      if (!/^[a-z]+:\/\//i.test(cachedProxy)) cachedProxy = `http://${cachedProxy}`;
+    }
+  } catch {}
+  cachedProxyAt = Date.now();
+  return cachedProxy;
+}
 
 const tvStates = new Map();
 const mediaDurationCache = new Map();
@@ -1742,12 +1769,16 @@ function isDouyinOrigin(url) {
 // Fragmented MP4 can be muxed into a non-seekable pipe without intermediate files.
 async function muxTracks(tracks, response, signal, referer) {
   const args = ['-nostdin', '-loglevel', 'error', '-xerror'];
+  const proxy = systemProxy();
   for (const track of tracks) {
+    if (proxy) args.push('-http_proxy', proxy);
     args.push('-rw_timeout', '20000000', '-user_agent', track.http_headers?.['User-Agent'] || userAgent());
     if (referer) args.push('-referer', referer);
     args.push('-i', track.url);
   }
-  args.push('-map', '0:v:0', '-map', '1:a:0', '-c', 'copy',
+  if (tracks.length > 1) args.push('-map', '0:v:0', '-map', '1:a:0');
+  else args.push('-map', '0');
+  args.push('-c', 'copy',
     '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
   const child = spawn(sources.tools.ffmpeg || 'ffmpeg', args, {
     windowsHide:true, stdio:['ignore','pipe','ignore'], signal
@@ -1792,7 +1823,9 @@ async function relayVideo(id, request, response, candidate) {
     }
     if (!address) {
       const tracks = await sources.playbackTracks(link, signal);
-      if (tracks.length === 2) return muxTracks(tracks, response, signal, headers.Referer);
+      if (tracks.length === 2 || link.source === 'youtube') {
+        return muxTracks(tracks, response, signal, headers.Referer);
+      }
       address = tracks[0].url;
       headers['User-Agent'] = tracks[0].http_headers?.['User-Agent'] || userAgent();
     }

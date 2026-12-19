@@ -91,7 +91,7 @@ public final class PlayerActivity extends Activity {
     private static final String TAG = "FamilyTvPlayer";
     private static final String PREFS = KioskState.PREFS;
     private static final String SERVER_ADDRESS = "server_address";
-    private static final String DEFAULT_SERVER = "http://192.168.11.126:8787";
+    private static final String DEFAULT_SERVER = "http://192.168.2.53:8787";
     private static final String DEVICE_ID = "device_id";
     private static final String PLAYBACK_SPEED = "playback_speed";
     private static final String DEVICE_NAME = "device_name";
