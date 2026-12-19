@@ -21,7 +21,8 @@ public final class VideoPlayerView extends SurfaceView
         MediaPlayer.OnPreparedListener,
         MediaPlayer.OnCompletionListener,
         MediaPlayer.OnErrorListener,
-        MediaPlayer.OnInfoListener {
+        MediaPlayer.OnInfoListener,
+        MediaPlayer.OnBufferingUpdateListener {
     private static final String TAG = "VideoPlayerView";
 
     private Uri uri;
@@ -41,6 +42,7 @@ public final class VideoPlayerView extends SurfaceView
     private MediaPlayer.OnCompletionListener completionListener;
     private MediaPlayer.OnErrorListener errorListener;
     private MediaPlayer.OnInfoListener infoListener;
+    private MediaPlayer.OnBufferingUpdateListener bufferingListener;
 
     public VideoPlayerView(Context context) {
         super(context);
@@ -83,6 +85,10 @@ public final class VideoPlayerView extends SurfaceView
 
     public void setOnInfoListener(MediaPlayer.OnInfoListener listener) {
         infoListener = listener;
+    }
+
+    public void setOnBufferingUpdateListener(MediaPlayer.OnBufferingUpdateListener listener) {
+        bufferingListener = listener;
     }
 
     public void start() {
@@ -190,6 +196,7 @@ public final class VideoPlayerView extends SurfaceView
             next.setOnCompletionListener(this);
             next.setOnErrorListener(this);
             next.setOnInfoListener(this);
+            next.setOnBufferingUpdateListener(this);
             next.setScreenOnWhilePlaying(true);
             applyVolume();
             next.prepareAsync();
@@ -280,6 +287,13 @@ public final class VideoPlayerView extends SurfaceView
     @Override
     public boolean onInfo(MediaPlayer mp, int what, int extra) {
         return infoListener != null && infoListener.onInfo(mp, what, extra);
+    }
+
+    @Override
+    public void onBufferingUpdate(MediaPlayer mp, int percent) {
+        if (mp == player && bufferingListener != null) {
+            bufferingListener.onBufferingUpdate(mp, percent);
+        }
     }
 
     @Override

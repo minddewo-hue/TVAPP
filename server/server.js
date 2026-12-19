@@ -1765,7 +1765,8 @@ function isDouyinOrigin(url) {
 
 // Fragmented MP4 can be muxed into a non-seekable pipe without intermediate files.
 async function muxTracks(tracks, response, signal, referer) {
-  const args = ['-nostdin', '-loglevel', 'error', '-xerror'];
+  const args = ['-nostdin', '-loglevel', 'error', '-xerror',
+    '-probesize', '512k', '-analyzeduration', '1000000'];
   const proxy = systemProxy();
   for (const track of tracks) {
     if (proxy) args.push('-http_proxy', proxy);
@@ -1775,7 +1776,7 @@ async function muxTracks(tracks, response, signal, referer) {
   }
   if (tracks.length > 1) args.push('-map', '0:v:0', '-map', '1:a:0');
   else args.push('-map', '0');
-  args.push('-c', 'copy',
+  args.push('-c', 'copy', '-flush_packets', '1',
     '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
   const child = spawn(sources.tools.ffmpeg || 'ffmpeg', args, {
     windowsHide:true, stdio:['ignore','pipe','ignore'], signal

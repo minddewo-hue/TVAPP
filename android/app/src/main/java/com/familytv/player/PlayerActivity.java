@@ -141,6 +141,7 @@ public final class PlayerActivity extends Activity {
     private volatile boolean eventsConnected;
     private AppUpdater updater;
     private VideoPlayerView video;
+    private ImageView loadingBackdrop;
     private LinearLayout overlay;
     private TextView status;
     private TextView title;
@@ -173,6 +174,7 @@ public final class PlayerActivity extends Activity {
     private boolean resumeOnFocusGain;
 
     private boolean prepared;
+    private boolean buffering;
     private boolean failed;
     private volatile boolean foreground;
     private boolean wantsPlayback = true;
@@ -1276,6 +1278,13 @@ public final class PlayerActivity extends Activity {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
             Gravity.CENTER));
 
+        loadingBackdrop = new ImageView(this);
+        loadingBackdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        loadingBackdrop.setAlpha(0.38f);
+        loadingBackdrop.setVisibility(View.GONE);
+        root.addView(loadingBackdrop, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
         overlay = new LinearLayout(this);
         overlay.setOrientation(LinearLayout.VERTICAL);
         overlay.setPadding(dp(26), dp(38), dp(26), dp(10));
@@ -1592,8 +1601,10 @@ public final class PlayerActivity extends Activity {
                 return;
             }
             prepared = true;
+            buffering = false;
             failed = false;
             pendingSeek = -1;
+            hideLoadingBackdrop();
             hideCenter();
             if (mediaSession != null) {
                 mediaSession.setActive(true);
@@ -1611,6 +1622,38 @@ public final class PlayerActivity extends Activity {
             reportTvState(true);
             if (localPlayback) {
                 fillCache();
+            }
+        });
+        video.setOnInfoListener((player, what, extra) -> {
+            if (currentId == null) return false;
+            if (what == android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                buffering = false;
+                hideLoadingBackdrop();
+                hideCenter();
+                return true;
+            }
+            if (what == android.media.MediaPlayer.MEDIA_INFO_BUFFERING_START) {
+                buffering = true;
+                showCenter("正在缓冲…", true);
+                renderOverlay();
+                return true;
+            }
+            if (what == android.media.MediaPlayer.MEDIA_INFO_BUFFERING_END) {
+                buffering = false;
+                hideCenter();
+                renderOverlay();
+                return true;
+            }
+            return false;
+        });
+        video.setOnBufferingUpdateListener((player, percent) -> {
+            if (currentId == null || localPlayback) return;
+            if (progress != null && progress.getMax() > 0 && percent >= 0 && percent <= 100) {
+                progress.setSecondaryProgress((int) ((long) progress.getMax() * percent / 100L));
+            }
+            if ((!prepared || buffering) && center != null && center.getVisibility() == View.VISIBLE
+                    && percent > 0 && percent < 100) {
+                centerText.setText((prepared ? "正在缓冲 · " : "正在流式缓冲首帧 · ") + percent + "%");
             }
         });
         video.setOnCompletionListener(player -> {
@@ -1657,9 +1700,18 @@ public final class PlayerActivity extends Activity {
                 return true;
             }
             showCenter(getString(R.string.play_error, what, extra), false);
+            hideLoadingBackdrop();
             showOverlay();
             return true;
         });
+    }
+
+    private void hideLoadingBackdrop() {
+        if (loadingBackdrop != null) {
+            loadingBackdrop.setVisibility(View.GONE);
+            loadingBackdrop.setImageDrawable(null);
+            loadingBackdrop.setTag(null);
+        }
     }
 
     private void togglePlayback() {
@@ -1672,8 +1724,12 @@ public final class PlayerActivity extends Activity {
             else extendSchedule();
             return;
         }
-        if (failed || !prepared) {
+        if (failed) {
             retryCurrent();
+            return;
+        }
+        if (!prepared) {
+            showOverlay();
             return;
         }
         wantsPlayback = !wantsPlayback;
@@ -2109,8 +2165,13 @@ public final class PlayerActivity extends Activity {
             startVideo(Uri.fromFile(localHit));
             return;
         }
-        showCenter(getString(R.string.download_waiting), true);
+        if (loadingBackdrop != null) {
+            loadingBackdrop.setVisibility(View.VISIBLE);
+            loadCover(loadingBackdrop, item);
+        }
+        showCenter("正在连接视频流…", true);
         renderOverlay();
+        showOverlay();
 
         prepareWorker.execute(() -> {
             if (generation != playGeneration || call.isCancelled()) {
@@ -2193,8 +2254,18 @@ public final class PlayerActivity extends Activity {
 
     private void startVideo(Uri uri) {
         prepared = false;
-        hideCenter();
+        buffering = false;
         localPlayback = "file".equals(uri.getScheme());
+        if (localPlayback) {
+            hideLoadingBackdrop();
+            hideCenter();
+        } else {
+            showCenter("正在流式缓冲首帧…", true);
+            showOverlay();
+        }
+        if (progress != null) {
+            progress.setSecondaryProgress(localPlayback ? progress.getMax() : 0);
+        }
         try {
             java.util.Map<String,String> headers = new java.util.HashMap<>();
             headers.put("X-Device-Id", deviceId());
@@ -2208,6 +2279,7 @@ public final class PlayerActivity extends Activity {
                 return;
             }
             Log.e(TAG, "Could not open media for " + currentId);
+            hideLoadingBackdrop();
             showCenter(R.string.failed, false);
             renderOverlay();
         }
@@ -2858,6 +2930,7 @@ public final class PlayerActivity extends Activity {
         View focus = home == null ? null : home.findFocus();
         if (focus != null && focus.getTag() instanceof String) focusedId = (String) focus.getTag();
         closeHome();
+        hideLoadingBackdrop();
         hideCenter();
         overlay.setVisibility(View.GONE);
         String time = "今天已看 " + todayWatchMs / 60000 + " 分钟";
