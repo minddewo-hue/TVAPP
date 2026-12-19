@@ -684,6 +684,12 @@ public final class PlayerActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int keyCode = event.getKeyCode();
+        if (keyCode == KeyEvent.KEYCODE_HOME
+                || keyCode == KeyEvent.KEYCODE_APP_SWITCH
+                || keyCode == KeyEvent.KEYCODE_ESCAPE
+                || keyCode == KeyEvent.KEYCODE_SETTINGS) {
+            return true;
+        }
         if (isPinShowing()) {
             if (event.getAction() == KeyEvent.ACTION_UP) {
                 int digit = pinDigitForKey(keyCode);
@@ -3034,7 +3040,7 @@ public final class PlayerActivity extends Activity {
                 : new String[]{"今天看到这里", "回到选片", "播放下一集 · " + KidsHome.shortTitle(findItem(next).title)};
             showTracked(new AlertDialog.Builder(PlayerActivity.this).setTitle("这一集看完了")
                 .setItems(options, (d, i) -> {
-                    if (i == 0) exitToTvHomeSilently();
+                    if (i == 0) askParentPin(this::confirmExitToTvHome);
                     if (i == 2 && next != null && next.equals(nextEpisode(item))) play(indexOf(next));
                 }).create(), null);
         };
