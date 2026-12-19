@@ -384,8 +384,9 @@ final class ServerApi {
         if (call != null && call.isCancelled()) {
             throw new IOException("Prepare cancelled");
         }
+        int timeout = direct ? 75000 : 8000;
         HttpURLConnection connection = open("GET", "/api/prepare/" + id +
-            (direct ? (cache ? "?direct=1&cache=1" : "?direct=1") : ""), 75000);
+            (direct ? (cache ? "?direct=1&cache=1" : "?direct=1") : ""), timeout);
         if (call != null) call.connection = connection;
         try {
             if (call != null && call.isCancelled()) {

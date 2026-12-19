@@ -3335,21 +3335,46 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     if (route.startsWith('GET /api/cover/')) {
-      const id = url.pathname.slice('/api/cover/'.length);
-      const item = playlist.find(entry => entry.id === id && entry.mediaKind === 'local');
+      const id = decodeURIComponent(url.pathname.slice('/api/cover/'.length));
+      const item = playlist.find(entry => entry.id === id);
       if (!item) throw new ApiError(404, 'missing', '没有封面');
       if (PUBLIC_MODE && !parentAuth && !canPlay(item,device)) throw new ApiError(403,'not_selected','此节目未开放');
       const frame = path.join(CACHE_DIR, id + '.jpg');
       if (!fs.existsSync(frame)) {
-        const source = await ensureMediaFile(id);
-        const jpeg = await new Promise((resolve, reject) =>
-          execFile('ffmpeg', ['-loglevel', 'error', '-ss', String(item.duration > 60 ? 42 : 1),
-            '-i', source, '-frames:v', '1', '-vf', 'scale=720:-2', '-f', 'image2pipe',
-            '-vcodec', 'mjpeg', '-'], { encoding: 'buffer', timeout: 12000, windowsHide: true },
-          (err, buf) => err || !buf.length ? reject(err || new Error('empty frame')) : resolve(buf)));
-        await fsp.writeFile(frame, jpeg);
+        if (item.mediaKind === 'local') {
+          const source = await ensureMediaFile(id);
+          const extractFrame = seekSec => new Promise((resolve, reject) =>
+            execFile('ffmpeg', ['-loglevel', 'error', '-ss', String(seekSec),
+              '-i', source, '-frames:v', '1', '-vf', 'scale=720:-2', '-f', 'image2pipe',
+              '-vcodec', 'mjpeg', '-'], { encoding: 'buffer', timeout: 12000, windowsHide: true },
+            (err, buf) => err || !buf.length ? reject(err || new Error('empty frame')) : resolve(buf)));
+          let jpeg;
+          try {
+            jpeg = await extractFrame(item.duration > 60 ? 42 : 1);
+          } catch {
+            jpeg = await extractFrame(0);
+          }
+          await fsp.writeFile(frame, jpeg);
+        } else if (item.cover && /^https?:\/\//i.test(item.cover)) {
+          const headers = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36' };
+          if (/hdslb\.com|bilibili\.com/i.test(item.cover)) headers.Referer = 'https://www.bilibili.com/';
+          else if (/douyinpic\.com|douyin\.com/i.test(item.cover)) headers.Referer = 'https://www.douyin.com/';
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 10000);
+          try {
+            const upstream = await fetch(item.cover, { headers, signal: controller.signal, redirect: 'follow' });
+            if (!upstream.ok) throw new ApiError(502, 'cover_fetch_failed', '无法获取封面');
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            if (!buf.length || buf.length > 4 * 1024 * 1024) throw new ApiError(502, 'cover_invalid', '封面无效');
+            await fsp.writeFile(frame, buf);
+          } finally {
+            clearTimeout(timer);
+          }
+        } else {
+          throw new ApiError(404, 'missing', '没有封面');
+        }
       }
-      response.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private,max-age=3600' });
+      response.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private,max-age=86400' });
       return fs.createReadStream(frame).on('error', () => response.destroy()).pipe(response);
     }
     if (route.startsWith('GET /api/prepare/')) {

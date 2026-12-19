@@ -119,6 +119,37 @@ final class VideoCache {
         return fileFor(id).length() > 0;
     }
 
+    int countCached(java.util.List<ServerApi.PlaylistItem> items) {
+        int count = 0;
+        if (items != null) {
+            for (ServerApi.PlaylistItem item : items) {
+                if (item != null && contains(item.id)) count++;
+            }
+        }
+        return count;
+    }
+
+    void clearNonFavorites() {
+        synchronized (DISK_LOCK) {
+            File[] entries = directory.listFiles(VideoCache::isComplete);
+            if (entries != null) {
+                for (File file : entries) {
+                    if (!favorites.contains(file.getName()) && !file.getName().equals(pinned)) {
+                        file.delete();
+                    }
+                }
+            }
+            File[] partials = directory.listFiles(VideoCache::isPartial);
+            if (partials != null) {
+                for (File partial : partials) {
+                    if (!ACTIVE_PARTIALS.contains(partial)) {
+                        partial.delete();
+                    }
+                }
+            }
+        }
+    }
+
     File download(String id, String address, Cancellation cancelled, Progress progress) {
         if (cancelled == null) {
             throw new IllegalArgumentException("Missing download cancellation");
@@ -144,10 +175,10 @@ final class VideoCache {
                 partialFor(id).delete();
                 return null;
             } catch (IOException error) {
-                partialFor(id).delete();
                 if (cancelled.requested()) {
                     return null;
                 }
+                partialFor(id).delete();
             }
             try {
                 Thread.sleep(250);
@@ -293,11 +324,11 @@ final class VideoCache {
             completed = true;
             return target;
         } finally {
-            if (!completed && cancelled.requested()) {
-                partial.delete();
-            }
             synchronized (DISK_LOCK) {
                 ACTIVE_PARTIALS.remove(partial);
+            }
+            if (!completed && partial.isFile() && (partial.length() == 0 || !hasValidHeader(partial))) {
+                partial.delete();
             }
         }
     }
@@ -345,8 +376,10 @@ final class VideoCache {
         synchronized (DISK_LOCK) {
             File[] partials = directory.listFiles(VideoCache::isPartial);
             if (partials != null) {
+                long staleCutoff = System.currentTimeMillis() - 2L * 60 * 60 * 1000;
                 for (File partial : partials) {
-                    if (!ACTIVE_PARTIALS.contains(partial)) {
+                    if (!ACTIVE_PARTIALS.contains(partial)
+                            && (partial.length() == 0 || partial.lastModified() < staleCutoff)) {
                         partial.delete();
                     }
                 }

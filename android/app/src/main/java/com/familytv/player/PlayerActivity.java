@@ -97,6 +97,7 @@ public final class PlayerActivity extends Activity {
     private static final String DEVICE_NAME = "device_name";
     private static final String SUBTITLES_ENABLED = "subtitles_enabled";
     private static final String MUTE_PLAYBACK = "mute_playback";
+    private static final String IDLE_CACHE_ENABLED = "idle_cache_enabled";
     private static final String KIOSK_DISABLED = "kiosk_disabled";
     private static final String PARENT_PIN = "parent_pin";
     private static final String DEFAULT_PARENT_PIN = "1234";
@@ -124,15 +125,22 @@ public final class PlayerActivity extends Activity {
     private final ExecutorService prepareWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService eventWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService recommendWorker = Executors.newSingleThreadExecutor();
-    private final ExecutorService imageWorker = Executors.newFixedThreadPool(2);
+    private final ExecutorService imageWorker = Executors.newFixedThreadPool(4);
     private final List<ServerApi.PlaylistItem> playlist = new ArrayList<>();
-    private final Map<String, Bitmap> coverCache = new HashMap<>();
+    private final android.util.LruCache<String, Bitmap> coverCache =
+        new android.util.LruCache<String, Bitmap>(16 * 1024) {
+            @Override
+            protected int sizeOf(String key, Bitmap value) {
+                return Math.max(1, value.getByteCount() / 1024);
+            }
+        };
     private final SparseLongArray keyDownAt = new SparseLongArray();
 
     private SharedPreferences prefs;
     private ServerApi api;
     private volatile VideoCache cache;
-    private boolean filling;
+    private volatile boolean filling;
+    private volatile String cachingId;
     private final Map<String,Long> retryCacheAt = new HashMap<>();
     private AppUpdater updater;
     private VideoPlayerView video;
@@ -142,7 +150,9 @@ public final class PlayerActivity extends Activity {
     private TextView detail;
     private TextView hint;
     private TextView seekBadge;
-    private ProgressBar progress;
+    private android.widget.SeekBar progress;
+    private TextView playPauseBtn;
+    private boolean userSeeking;
     private LinearLayout center;
     private ProgressBar centerProgress;
     private TextView centerText;
@@ -1151,6 +1161,7 @@ public final class PlayerActivity extends Activity {
     private void mediaPause() {
         wantsPlayback = false;
         applyPlaybackState();
+        fillCache();
     }
 
     private void seekToPosition(int position) {
@@ -1281,16 +1292,79 @@ public final class PlayerActivity extends Activity {
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         detail = addText(14, 0xFFD2E0DB);
         detail.setVisibility(View.GONE);
-        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress = new android.widget.SeekBar(this);
+        progress.setFocusable(false);
         progress.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFFF8D583));
         progress.setProgressBackgroundTintList(
             android.content.res.ColorStateList.valueOf(0x55F5F2E8));
+        progress.setThumbTintList(android.content.res.ColorStateList.valueOf(0xFFFFD665));
+        progress.setPadding(0, dp(4), 0, dp(4));
+        progress.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(android.widget.SeekBar bar, int value, boolean fromUser) {
+                if (fromUser && prepared) {
+                    showBadge(formatTime(value) + " / " + formatTime(video.getDuration()));
+                }
+            }
+            @Override
+            public void onStartTrackingTouch(android.widget.SeekBar bar) {
+                userSeeking = true;
+                handler.removeCallbacks(hideOverlay);
+            }
+            @Override
+            public void onStopTrackingTouch(android.widget.SeekBar bar) {
+                userSeeking = false;
+                if (prepared) {
+                    seekToPosition(bar.getProgress());
+                }
+                showOverlay();
+            }
+        });
         LinearLayout.LayoutParams bar = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(7));
-        bar.setMargins(0, dp(12), 0, dp(8));
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bar.setMargins(0, dp(8), 0, dp(6));
         overlay.addView(progress, bar);
         hint = addText(13, 0xFFAFC2BA);
         hint.setVisibility(View.GONE);
+
+        LinearLayout quickBar = new LinearLayout(this);
+        quickBar.setOrientation(LinearLayout.HORIZONTAL);
+        quickBar.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams quickBarLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        quickBarLp.topMargin = dp(8);
+        String[] quickLabels = {"返回选片", "快退10秒", "播放/暂停", "快进10秒", "下一集", "菜单"};
+        for (int i = 0; i < quickLabels.length; i++) {
+            final int actionIndex = i;
+            TextView btn = new TextView(this);
+            btn.setText(quickLabels[i]);
+            btn.setTextSize(13);
+            btn.setTextColor(i == 2 ? 0xFF14161B : 0xFFF5F7FA);
+            btn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding(dp(12), dp(6), dp(12), dp(6));
+            GradientDrawable btnBg = new GradientDrawable();
+            btnBg.setCornerRadius(dp(14));
+            btnBg.setColor(i == 2 ? 0xFFFFD665 : 0x33FFFFFF);
+            btn.setBackground(btnBg);
+            if (i == 2) playPauseBtn = btn;
+            btn.setOnClickListener(v -> {
+                switch (actionIndex) {
+                    case 0: openKidsHome(); break;
+                    case 1: seekBy(-10000); break;
+                    case 2: togglePlayback(); break;
+                    case 3: seekBy(10000); break;
+                    case 4: next(false); break;
+                    case 5: openMenu(); break;
+                    default: break;
+                }
+            });
+            LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i > 0) btnLp.leftMargin = dp(8);
+            quickBar.addView(btn, btnLp);
+        }
+        overlay.addView(quickBar, quickBarLp);
 
         center = new LinearLayout(this);
         center.setOrientation(LinearLayout.VERTICAL);
@@ -1534,6 +1608,9 @@ public final class PlayerActivity extends Activity {
             }
             applyPlaybackState();
             reportTvState(true);
+            if (localPlayback) {
+                fillCache();
+            }
         });
         video.setOnCompletionListener(player -> {
             if (failed || currentId == null) {
@@ -2020,7 +2097,8 @@ public final class PlayerActivity extends Activity {
         final ServerApi currentApi = api;
         directPlayback = false;
         final VideoCache currentCache = cache;
-        showCenter(R.string.download_waiting, true);
+        boolean hasLocalHit = allowDirect && currentCache != null && currentCache.contains(item.id);
+        showCenter(hasLocalHit ? "本地秒播准备中" : getString(R.string.download_waiting), true);
         renderOverlay();
 
         prepareWorker.execute(() -> {
@@ -2075,6 +2153,9 @@ public final class PlayerActivity extends Activity {
                     prepareFailures = 0;
                     directPlayback = mediaAddress.startsWith("https://")
                         && !mediaAddress.equals(currentApi.videoUrl(item.id));
+                    if (mediaAddress.startsWith("file://")) {
+                        showBadge("本地秒播");
+                    }
                     startVideo(Uri.parse(mediaAddress));
                 } else {
                     handlePrepareFailure(item, failureMessage);
@@ -2467,8 +2548,10 @@ public final class PlayerActivity extends Activity {
         ServerApi.PlaylistItem item = currentItem();
         int duration = prepared ? video.getDuration()
             : item != null ? item.duration * 1000 : 0;
-        progress.setMax(Math.max(1, duration));
-        progress.setProgress(prepared ? Math.max(0, video.getCurrentPosition()) : 0);
+        if (!userSeeking) {
+            progress.setMax(Math.max(1, duration));
+            progress.setProgress(prepared ? Math.max(0, video.getCurrentPosition()) : 0);
+        }
     }
 
     private void reportProgress(boolean force) {
@@ -2631,6 +2714,9 @@ public final class PlayerActivity extends Activity {
             detail.setText("");
         }
         status.setText(statusText());
+        if (playPauseBtn != null) {
+            playPauseBtn.setText(wantsPlayback ? "暂停" : "播放");
+        }
         hint.setText(failed ? R.string.retry
             : serverError ? R.string.server_unreachable : R.string.controls);
         updateMediaSession();
@@ -2648,7 +2734,9 @@ public final class PlayerActivity extends Activity {
         } else if (!prepared) {
             label = getString(R.string.loading);
         } else {
-            label = getString(wantsPlayback ? R.string.playing : R.string.paused);
+            label = wantsPlayback
+                ? (localPlayback ? "本地秒播" : getString(R.string.playing))
+                : getString(R.string.paused);
         }
         if (prepared && video.getDuration() > 0) {
             label += " · " + formatTime(video.getCurrentPosition())
@@ -2774,8 +2862,9 @@ public final class PlayerActivity extends Activity {
         homeSnapshot = homeSignature();
         java.util.Collections.sort(list, (a,b) -> Boolean.compare(b.position > 0, a.position > 0));
         boolean modern = prefs.getBoolean("homeV2",true);
-        home = new KidsHome(this, list, time, focusedId, homePosition, modern, emptyLibrary, new KidsHome.Actions() {
-            public void cover(ImageView view, String address) { loadCover(view, address); }
+        home = new KidsHome(this, list, time, cacheStatusText(), focusedId, homePosition, modern, emptyLibrary, new KidsHome.Actions() {
+            public void cover(ImageView view, ServerApi.PlaylistItem item) { loadCover(view, item); }
+            public boolean cached(String id) { return cache != null && cache.contains(id); }
             public void select(String id) {
                 ServerApi.PlaylistItem item = findItem(id);
                 if (item == null) return;
@@ -2787,15 +2876,10 @@ public final class PlayerActivity extends Activity {
             }
             public void channels() { browseChannels(); }
             public void passport() { openPassport(); }
+            public void cacheSettings() { openCacheSettings(); }
             public void browse(boolean favorites) {
                 if (favorites) browseItems("我的收藏", "like");
-                else {
-                    java.util.Set<String> names = new java.util.LinkedHashSet<>();
-                    for (ServerApi.PlaylistItem item : playlist) names.add(item.topic);
-                    String[] labels = names.toArray(new String[0]);
-                    showTracked(new AlertDialog.Builder(PlayerActivity.this).setTitle("探索专题")
-                        .setItems(labels, (d,i) -> browseItems(labels[i], "topic")).create(), null);
-                }
+                else browseTopics();
             }
             public void feedback(String id) { rateItem(id); }
             public void topic(String name) { browseItems(name,"topic"); }
@@ -2803,6 +2887,7 @@ public final class PlayerActivity extends Activity {
         });
         home.setClickable(true);
         homeLayer.addView(home, new FrameLayout.LayoutParams(-1, -1));
+        fillCache();
     }
 
     private void confirmAndPlay(ServerApi.PlaylistItem item) {
@@ -2930,16 +3015,89 @@ public final class PlayerActivity extends Activity {
         return next;
     }
 
-    private void browseChannels() {
-        Map<String,String> channels = new java.util.LinkedHashMap<>();
+    private void browseTopics() {
+        Map<String, List<ServerApi.PlaylistItem>> grouped = new java.util.LinkedHashMap<>();
         for (ServerApi.PlaylistItem item : playlist) {
-            if (!item.channelKey.isEmpty()) channels.put(item.channelKey,
-                item.withProvider(item.author.isEmpty() ? item.topic : item.author));
+            String topic = item.topic == null || item.topic.isEmpty() ? "更多发现" : item.topic;
+            List<ServerApi.PlaylistItem> bucket = grouped.get(topic);
+            if (bucket == null) {
+                bucket = new ArrayList<>();
+                grouped.put(topic, bucket);
+            }
+            bucket.add(item);
         }
-        List<String> keys = new ArrayList<>(channels.keySet());
-        showTracked(new AlertDialog.Builder(this).setTitle("频道")
-            .setItems(channels.values().toArray(new String[0]), (d,i) ->
-                browseItems(keys.get(i),"channel")).create(), null);
+        if (grouped.isEmpty()) {
+            toast(R.string.empty);
+            return;
+        }
+        List<CategoryBrowserDialog.GroupEntry> entries = new ArrayList<>();
+        for (Map.Entry<String, List<ServerApi.PlaylistItem>> entry : grouped.entrySet()) {
+            List<ServerApi.PlaylistItem> bucket = entry.getValue();
+            int cachedCount = 0;
+            ServerApi.PlaylistItem sample = bucket.get(0);
+            for (ServerApi.PlaylistItem item : bucket) {
+                if (cache != null && cache.contains(item.id)) {
+                    if (cachedCount == 0) sample = item;
+                    cachedCount++;
+                }
+            }
+            entries.add(new CategoryBrowserDialog.GroupEntry(
+                entry.getKey(), entry.getKey(), "", bucket.size(), cachedCount, sample));
+        }
+        showTracked(CategoryBrowserDialog.buildGroups(this, "探索专题",
+            "选择一个专题，浏览带首帧封面的精选视频", entries,
+            new CategoryBrowserDialog.GroupCallbacks() {
+                @Override public void loadCover(ImageView view, ServerApi.PlaylistItem sample) {
+                    PlayerActivity.this.loadCover(view, sample);
+                }
+                @Override public void onSelect(CategoryBrowserDialog.GroupEntry group) {
+                    browseItems(group.key, "topic");
+                }
+            }), null);
+    }
+
+    private void browseChannels() {
+        Map<String, List<ServerApi.PlaylistItem>> grouped = new java.util.LinkedHashMap<>();
+        for (ServerApi.PlaylistItem item : playlist) {
+            if (item.channelKey.isEmpty()) continue;
+            List<ServerApi.PlaylistItem> bucket = grouped.get(item.channelKey);
+            if (bucket == null) {
+                bucket = new ArrayList<>();
+                grouped.put(item.channelKey, bucket);
+            }
+            bucket.add(item);
+        }
+        if (grouped.isEmpty()) {
+            Toast.makeText(this, "暂时没有频道", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<CategoryBrowserDialog.GroupEntry> entries = new ArrayList<>();
+        for (Map.Entry<String, List<ServerApi.PlaylistItem>> entry : grouped.entrySet()) {
+            List<ServerApi.PlaylistItem> bucket = entry.getValue();
+            ServerApi.PlaylistItem first = bucket.get(0);
+            int cachedCount = 0;
+            for (ServerApi.PlaylistItem item : bucket) {
+                if (cache != null && cache.contains(item.id)) cachedCount++;
+            }
+            String displayName = first.author.isEmpty() ? first.topic : first.author;
+            String providerName = first.withProvider("").replace(" · ", "");
+            entries.add(new CategoryBrowserDialog.GroupEntry(
+                entry.getKey(), displayName, providerName, bucket.size(), cachedCount, first));
+        }
+        java.util.Collections.sort(entries, (a, b) -> {
+            if (a.cachedCount != b.cachedCount) return Integer.compare(b.cachedCount, a.cachedCount);
+            return Integer.compare(b.count, a.count);
+        });
+        showTracked(CategoryBrowserDialog.buildGroups(this, "频道",
+            "按创作者频道浏览视频与系列选集", entries,
+            new CategoryBrowserDialog.GroupCallbacks() {
+                @Override public void loadCover(ImageView view, ServerApi.PlaylistItem sample) {
+                    PlayerActivity.this.loadCover(view, sample);
+                }
+                @Override public void onSelect(CategoryBrowserDialog.GroupEntry group) {
+                    browseItems(group.key, "channel");
+                }
+            }), null);
     }
 
     private void browseItems(String text, String mode) {
@@ -2963,27 +3121,41 @@ public final class PlayerActivity extends Activity {
             confirmAndPlay(matches.get(0));
             return;
         }
-        if (episodes) java.util.Collections.sort(matches, (a,b) -> Integer.compare(
-            a.episode > 0 ? a.episode : Integer.MAX_VALUE, b.episode > 0 ? b.episode : Integer.MAX_VALUE));
-        String[] labels = new String[matches.size()];
-        String page = mode + ":" + text;
-        int selected = 0;
-        for (int i=0; i<labels.length; i++) {
-            ServerApi.PlaylistItem item = matches.get(i);
-            if (item.id.equals(listSelection.get(page))) selected = i;
-            labels[i] = channel && !item.seriesKey.isEmpty() ? "选集 · " + item.series
-                : KidsHome.shortTitle(item.title);
+        if (episodes) {
+            java.util.Collections.sort(matches, (a, b) -> Integer.compare(
+                a.episode > 0 ? a.episode : Integer.MAX_VALUE, b.episode > 0 ? b.episode : Integer.MAX_VALUE));
+        } else {
+            // Put already-cached videos first inside category views for instant playback.
+            java.util.Collections.sort(matches, (a, b) -> {
+                boolean ac = cache != null && cache.contains(a.id);
+                boolean bc = cache != null && cache.contains(b.id);
+                if (ac != bc) return Boolean.compare(bc, ac);
+                return Boolean.compare(a.played, b.played);
+            });
         }
-        String title = channel ? matches.get(0).author : episodes ? matches.get(0).series : text;
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title + " · " + matches.size())
-            .setItems(labels, (d,i) -> {
-                ServerApi.PlaylistItem item = matches.get(i);
-                listSelection.put(page,item.id);
-                if (channel && !item.seriesKey.isEmpty()) browseItems(item.seriesKey,"series");
-                else confirmAndPlay(item);
-            }).create();
+        String page = mode + ":" + text;
+        String selectedId = listSelection.get(page);
+        String title = channel ? (matches.get(0).author.isEmpty() ? text : matches.get(0).author)
+            : episodes ? (matches.get(0).series.isEmpty() ? text : matches.get(0).series)
+            : text;
+        AlertDialog dialog = CategoryBrowserDialog.buildItems(this, title, matches, channel, episodes,
+            selectedId, new CategoryBrowserDialog.ItemCallbacks() {
+                @Override public void loadCover(ImageView view, ServerApi.PlaylistItem item) {
+                    PlayerActivity.this.loadCover(view, item);
+                }
+                @Override public boolean isCached(String id) {
+                    return cache != null && cache.contains(id);
+                }
+                @Override public void onSelect(ServerApi.PlaylistItem item) {
+                    listSelection.put(page, item.id);
+                    if (channel && !item.seriesKey.isEmpty()) browseItems(item.seriesKey, "series");
+                    else confirmAndPlay(item);
+                }
+                @Override public void onLongPress(ServerApi.PlaylistItem item) {
+                    rateItem(item.id);
+                }
+            });
         showTracked(dialog, null);
-        dialog.getListView().setSelection(selected);
     }
 
     private void rateItem(String id) {
@@ -3421,38 +3593,104 @@ public final class PlayerActivity extends Activity {
         return network != null && network.getActiveNetwork() != null && !network.isActiveNetworkMetered();
     }
 
+    private boolean isIdleForCaching() {
+        if (!foreground || scheduleBlocked || playlist.isEmpty() || !unmetered()) return false;
+        if (prefs != null && !prefs.getBoolean(IDLE_CACHE_ENABLED, true)) return false;
+        // Idle when browsing home, paused, or playing an already-cached local video.
+        return home != null || !wantsPlayback || (prepared && localPlayback);
+    }
+
+    private String cacheStatusText() {
+        if (cache == null || playlist.isEmpty()) return "";
+        int cached = cache.countCached(playlist);
+        if (filling && cachingId != null) {
+            return "闲时缓存中 · " + cached + "/" + playlist.size();
+        }
+        return cached > 0 ? "已缓存秒播 " + cached + "/" + playlist.size() : "闲时自动缓存";
+    }
+
+    private void updateHomeCacheStatus() {
+        if (home != null) {
+            home.updateCacheStatus(cacheStatusText());
+        }
+    }
+
     private void fillCache() {
-        if (filling || !foreground || scheduleBlocked || playlist.isEmpty() || !unmetered()) return;
+        if (filling || !isIdleForCaching()) return;
         VideoCache store = cache;
         ServerApi service = api;
+        if (store == null || service == null) return;
         List<ServerApi.PlaylistItem> items = new ArrayList<>(playlist);
         String playing = currentId;
         filling = true;
+        updateHomeCacheStatus();
         downloadWorker.execute(() -> {
             String selected = null;
             boolean success = false;
+            boolean yielded = false;
             try {
                 if (store.stats().bytes >= store.limit * 95 / 100) return;
                 List<ServerApi.PlaylistItem> queue = new ArrayList<>();
-                Map<String,List<ServerApi.PlaylistItem>> channels = new java.util.LinkedHashMap<>();
-                for (String source : new String[]{"bilibili","youtube","douyin"})
-                    channels.put(source, new ArrayList<>());
+                Set<String> added = new HashSet<>();
+                // 1. Favorites first
                 for (ServerApi.PlaylistItem item : items) {
-                    if ("like".equals(item.feedback)) queue.add(item);
-                    else if (!item.played && !item.skipped && !"skip".equals(item.feedback)
-                            && !"hard".equals(item.feedback) && !item.id.startsWith("local-")) {
-                        if (!channels.containsKey(item.provider)) channels.put(item.provider,new ArrayList<>());
-                        channels.get(item.provider).add(item);
+                    if ("like".equals(item.feedback) && added.add(item.id)) queue.add(item);
+                }
+                // 2. Continue watching (in-progress unwatched)
+                List<ServerApi.PlaylistItem> resuming = new ArrayList<>();
+                for (ServerApi.PlaylistItem item : items) {
+                    if (item.position > 0 && !item.played && added.add(item.id)) resuming.add(item);
+                }
+                java.util.Collections.sort(resuming, (a, b) -> Long.compare(b.updatedAt, a.updatedAt));
+                queue.addAll(resuming);
+                // 3. Featured home picks (prefer shorter/quicker videos first so cards become instant-play fast)
+                List<ServerApi.PlaylistItem> featured = new ArrayList<>();
+                for (ServerApi.PlaylistItem item : items) {
+                    if (item.featured && !item.played && !item.skipped
+                            && !"skip".equals(item.feedback) && !"hard".equals(item.feedback)
+                            && added.add(item.id)) {
+                        featured.add(item);
                     }
                 }
-                int count = 0;
-                for (int round = 0; round < items.size() && count < 30; round++) {
-                    for (List<ServerApi.PlaylistItem> channel : channels.values()) {
-                        if (round < channel.size() && count < 30) {
-                            queue.add(channel.get(round));
-                            count++;
+                java.util.Collections.sort(featured, (a, b) -> {
+                    int da = a.duration > 0 ? a.duration : 9999;
+                    int db = b.duration > 0 ? b.duration : 9999;
+                    return Integer.compare(da, db);
+                });
+                queue.addAll(featured);
+                // 4. Remaining unwatched items balanced round-robin across topics (shorter first within each topic)
+                Map<String, List<ServerApi.PlaylistItem>> byTopic = new java.util.LinkedHashMap<>();
+                for (ServerApi.PlaylistItem item : items) {
+                    if (!item.played && !item.skipped && !"skip".equals(item.feedback)
+                            && !"hard".equals(item.feedback) && added.add(item.id)) {
+                        String topic = item.topic == null ? "" : item.topic;
+                        List<ServerApi.PlaylistItem> bucket = byTopic.get(topic);
+                        if (bucket == null) {
+                            bucket = new ArrayList<>();
+                            byTopic.put(topic, bucket);
+                        }
+                        bucket.add(item);
+                    }
+                }
+                for (List<ServerApi.PlaylistItem> bucket : byTopic.values()) {
+                    java.util.Collections.sort(bucket, (a, b) -> {
+                        int da = a.duration > 0 ? a.duration : 9999;
+                        int db = b.duration > 0 ? b.duration : 9999;
+                        return Integer.compare(da, db);
+                    });
+                }
+                int maxAuto = 60;
+                int round = 0;
+                while (queue.size() < maxAuto) {
+                    boolean any = false;
+                    for (List<ServerApi.PlaylistItem> bucket : byTopic.values()) {
+                        if (round < bucket.size() && queue.size() < maxAuto) {
+                            queue.add(bucket.get(round));
+                            any = true;
                         }
                     }
+                    if (!any) break;
+                    round++;
                 }
                 for (ServerApi.PlaylistItem item : queue) {
                     Long retry = retryCacheAt.get(item.id);
@@ -3462,6 +3700,8 @@ public final class PlayerActivity extends Activity {
                     break;
                 }
                 if (selected == null) return;
+                cachingId = selected;
+                handler.post(this::updateHomeCacheStatus);
                 VideoCache.Cancellation stop = new VideoCache.Cancellation() {
                     long checkAt;
                     boolean metered;
@@ -3471,26 +3711,46 @@ public final class PlayerActivity extends Activity {
                             metered = !unmetered();
                             checkAt = now + 1000;
                         }
-                        return metered || !foreground || scheduleBlocked || cache != store
+                        return metered || !isIdleForCaching() || cache != store
                             || Thread.currentThread().isInterrupted();
                     }
                 };
+                if (stop.requested()) {
+                    yielded = true;
+                    return;
+                }
                 String url = service.prepare(selected, null, true, true);
-                if (stop.requested() || !unmetered()) return;
+                if (stop.requested()) {
+                    yielded = true;
+                    return;
+                }
                 File file = store.download(selected, url, stop, null);
-                if (file == null && !url.equals(service.videoUrl(selected)) && !stop.requested())
+                if (file == null && !url.equals(service.videoUrl(selected)) && !stop.requested()) {
                     file = store.download(selected, service.videoUrl(selected), stop, null);
+                }
+                yielded = stop.requested();
                 success = file != null;
-                if (success) Log.i(TAG, "Cached " + selected + " bytes=" + file.length());
+                if (success) Log.i(TAG, "Idle cached " + selected + " bytes=" + file.length());
             } catch (IOException | RuntimeException error) {
-                Log.w(TAG, "Cache unavailable for " + selected);
+                Log.w(TAG, "Cache unavailable for " + selected + ": " + error.getMessage());
             } finally {
                 boolean more = selected != null;
-                if (more && !success && foreground && !scheduleBlocked && store == cache && unmetered())
+                if (more && !success && !yielded && foreground && !scheduleBlocked && store == cache && unmetered()) {
                     retryCacheAt.put(selected, SystemClock.elapsedRealtime() + 600000L);
+                }
+                final boolean didSuccess = success;
+                final boolean didYield = yielded;
+                cachingId = null;
                 handler.post(() -> {
                     filling = false;
-                    if (more && foreground) handler.postDelayed(this::fillCache, 1000);
+                    updateHomeCacheStatus();
+                    if (didSuccess && home != null && !isDialogShowing()) {
+                        // Refresh home badges softly when user isn't inside a dialog.
+                        home.remember();
+                        openKidsHome();
+                    } else if (more && !didYield && isIdleForCaching()) {
+                        handler.postDelayed(this::fillCache, 800);
+                    }
                 });
             }
         });
@@ -3498,21 +3758,46 @@ public final class PlayerActivity extends Activity {
 
     private void openCacheSettings() {
         int[] sizes = {5, 10, 20, 30};
-        String[] options = new String[sizes.length];
-        int checked = 0;
-        for (int i = 0; i < sizes.length; i++) {
-            options[i] = sizes[i] + " GB";
-            if (cache.limit == sizes[i] * VideoCache.GB) checked = i;
-        }
+        boolean idleEnabled = prefs.getBoolean(IDLE_CACHE_ENABLED, true);
         VideoCache.Stats stats = cache.stats();
+        int cachedInList = cache.countCached(playlist);
+        String[] options = new String[sizes.length + 2];
+        options[0] = "闲时自动缓存到本地：" + (idleEnabled ? "开（推荐）" : "关");
+        for (int i = 0; i < sizes.length; i++) {
+            boolean current = cache.limit == sizes[i] * VideoCache.GB;
+            options[i + 1] = "缓存空间上限：" + sizes[i] + " GB" + (current ? "  ✓" : "");
+        }
+        options[sizes.length + 1] = "清空非收藏缓存";
         showTracked(new AlertDialog.Builder(this)
-            .setTitle("本机缓存 · " + stats.entries + " 条 · " + formatBytes(stats.bytes))
-            .setSingleChoiceItems(options, checked, (d, i) -> {
-                prefs.edit().putInt("cacheGB", sizes[i]).apply();
-                cache.limit = sizes[i] * VideoCache.GB;
-                downloadWorker.execute(cache::removeIncomplete);
-                d.dismiss();
-                fillCache();
+            .setTitle("本机秒播缓存 · " + cachedInList + "/" + playlist.size() + " 条 · " + formatBytes(stats.bytes))
+            .setItems(options, (d, which) -> {
+                if (which == 0) {
+                    boolean next = !idleEnabled;
+                    prefs.edit().putBoolean(IDLE_CACHE_ENABLED, next).apply();
+                    Toast.makeText(this, next ? "已开启闲时自动缓存" : "已关闭闲时自动缓存", Toast.LENGTH_SHORT).show();
+                    updateHomeCacheStatus();
+                    if (next) fillCache();
+                } else if (which >= 1 && which <= sizes.length) {
+                    int gb = sizes[which - 1];
+                    prefs.edit().putInt("cacheGB", gb).apply();
+                    cache.limit = gb * VideoCache.GB;
+                    downloadWorker.execute(cache::removeIncomplete);
+                    Toast.makeText(this, "缓存上限已设为 " + gb + " GB", Toast.LENGTH_SHORT).show();
+                    fillCache();
+                } else {
+                    downloadWorker.execute(() -> {
+                        cache.clearNonFavorites();
+                        retryCacheAt.clear();
+                        handler.post(() -> {
+                            Toast.makeText(this, "已清空非收藏缓存", Toast.LENGTH_SHORT).show();
+                            updateHomeCacheStatus();
+                            if (home != null) {
+                                home.remember();
+                                openKidsHome();
+                            }
+                        });
+                    });
+                }
             }).setNegativeButton(R.string.cancel, null).create(), null);
     }
 
@@ -3810,6 +4095,9 @@ public final class PlayerActivity extends Activity {
             String meta = current
                 ? getString(R.string.queue_watching, formatTime(item.duration * 1000))
                 : formatTime(item.duration * 1000);
+            if (cache != null && cache.contains(item.id)) {
+                meta = "秒播 · " + meta;
+            }
             if (item.recommended()) {
                 meta = getString(R.string.queue_smart_prefix) + meta;
             }
@@ -3819,7 +4107,7 @@ public final class PlayerActivity extends Activity {
             holder.meta.setText(item.withProvider(meta));
             holder.meta.setTextColor(item.recommended()
                 ? 0xFF8FD3A8 : current ? 0xFFD9BE86 : 0xFFAFC2BA);
-            loadCover(holder.cover, item.cover);
+            loadCover(holder.cover, item);
             return row;
         }
     }
@@ -3934,6 +4222,9 @@ public final class PlayerActivity extends Activity {
             } else {
                 meta = formatTime(item.duration * 1000);
             }
+            if (cache != null && cache.contains(item.id)) {
+                meta = "秒播 · " + meta;
+            }
             if (item.recommended()) {
                 meta = getString(R.string.queue_smart_prefix) + meta;
             }
@@ -3943,8 +4234,133 @@ public final class PlayerActivity extends Activity {
             holder.meta.setText(item.withProvider(meta));
             holder.meta.setTextColor(item.recommended()
                 ? 0xFF8FD3A8 : current ? 0xFFD9BE86 : 0xFFAFC2BA);
-            loadCover(holder.cover, item.cover);
+            loadCover(holder.cover, item);
             return row;
+        }
+    }
+
+    private File coverDiskFile(String key) {
+        File dir = new File(getCacheDir(), "covers");
+        if (!dir.isDirectory()) dir.mkdirs();
+        String safe = key.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (safe.length() > 80) safe = Integer.toHexString(key.hashCode());
+        return new File(dir, safe + ".jpg");
+    }
+
+    private void loadCover(ImageView view, ServerApi.PlaylistItem item) {
+        if (item == null) {
+            view.setTag(null);
+            view.setImageDrawable(null);
+            return;
+        }
+        final String cacheKey = item.id;
+        Bitmap cached = coverCache.get(cacheKey);
+        if (cached != null) {
+            view.setTag(null);
+            view.setImageBitmap(cached);
+            return;
+        }
+        if (cacheKey.equals(view.getTag())) {
+            return;
+        }
+        view.setTag(cacheKey);
+        view.setImageDrawable(null);
+        final String primaryCover = item.cover == null ? "" : item.cover;
+        final String serverCover = api == null ? "" : (api.base() + "/api/cover/" + item.id);
+        final VideoCache currentCache = cache;
+        try {
+            imageWorker.execute(() -> {
+                Bitmap bitmap = loadCoverBitmap(cacheKey, primaryCover, serverCover, currentCache);
+                handler.post(() -> {
+                    if (bitmap != null) {
+                        coverCache.put(cacheKey, bitmap);
+                    }
+                    if (cacheKey.equals(view.getTag())) {
+                        view.setTag(null);
+                        if (bitmap != null) {
+                            view.setImageBitmap(bitmap);
+                        }
+                    }
+                });
+            });
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private Bitmap loadCoverBitmap(String id, String primaryCover, String serverCover, VideoCache currentCache) {
+        File disk = coverDiskFile(id);
+        if (disk.isFile() && disk.length() > 128) {
+            Bitmap fromDisk = decodeScaledFile(disk);
+            if (fromDisk != null) return fromDisk;
+        }
+        // 1. Try direct cover unless it's a host commonly blocked on LAN TVs (go straight to server proxy).
+        boolean preferProxy = primaryCover.contains("ytimg.com") || primaryCover.contains("ggpht.com")
+            || primaryCover.contains("googleusercontent.com") || primaryCover.startsWith("/api/cover/");
+        byte[] bytes = null;
+        if (!preferProxy && primaryCover.startsWith("http")) {
+            bytes = downloadCoverBytes(primaryCover);
+        }
+        // 2. Fallback to server-side cover proxy / ffmpeg frame extractor.
+        if ((bytes == null || bytes.length == 0) && !serverCover.isEmpty()) {
+            bytes = downloadCoverBytes(serverCover);
+        }
+        // 3. Last resort direct try if proxy failed on a proxy-preferred URL.
+        if ((bytes == null || bytes.length == 0) && preferProxy && primaryCover.startsWith("http")) {
+            bytes = downloadCoverBytes(primaryCover);
+        }
+        if (bytes != null && bytes.length > 128) {
+            Bitmap decoded = decodeScaledBytes(bytes);
+            if (decoded != null) {
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(disk)) {
+                    out.write(bytes);
+                } catch (IOException ignored) {
+                }
+                return decoded;
+            }
+        }
+        // 4. Extract actual first frame from locally cached MP4 if available.
+        if (currentCache != null) {
+            File localVideo = currentCache.find(id);
+            if (localVideo != null && localVideo.isFile()) {
+                Bitmap frame = extractVideoFirstFrame(localVideo);
+                if (frame != null) {
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(disk)) {
+                        frame.compress(Bitmap.CompressFormat.JPEG, 82, out);
+                    } catch (IOException ignored) {
+                    }
+                    return frame;
+                }
+            }
+        }
+        return null;
+    }
+
+    private Bitmap extractVideoFirstFrame(File videoFile) {
+        android.media.MediaMetadataRetriever retriever = new android.media.MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(videoFile.getAbsolutePath());
+            Bitmap frame = retriever.getFrameAtTime(1_000_000L,
+                android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (frame == null) {
+                frame = retriever.getFrameAtTime(0L,
+                    android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            }
+            if (frame == null) return null;
+            int maxW = 480;
+            if (frame.getWidth() > maxW) {
+                int targetH = Math.max(1, frame.getHeight() * maxW / frame.getWidth());
+                Bitmap scaled = Bitmap.createScaledBitmap(frame, maxW, targetH, true);
+                if (scaled != frame) frame.recycle();
+                return scaled;
+            }
+            return frame;
+        } catch (RuntimeException error) {
+            return null;
+        } finally {
+            try {
+                retriever.release();
+            } catch (RuntimeException | IOException ignored) {
+            }
         }
     }
 
@@ -3989,17 +4405,53 @@ public final class PlayerActivity extends Activity {
         }
     }
 
-    private Bitmap downloadCover(String address) {
+    private Bitmap decodeScaledBytes(byte[] bytes) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+        int sample = 1;
+        while (bounds.outWidth / sample > 480 || bounds.outHeight / sample > 270) {
+            sample *= 2;
+        }
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = sample;
+        options.inPreferredConfig = Bitmap.Config.RGB_565;
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+    }
+
+    private Bitmap decodeScaledFile(File file) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+        int sample = 1;
+        while (bounds.outWidth / sample > 480 || bounds.outHeight / sample > 270) {
+            sample *= 2;
+        }
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = sample;
+        options.inPreferredConfig = Bitmap.Config.RGB_565;
+        return BitmapFactory.decodeFile(file.getAbsolutePath(), options);
+    }
+
+    private byte[] downloadCoverBytes(String address) {
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) new URL(address).openConnection();
-            connection.setConnectTimeout(6000);
-            connection.setReadTimeout(10000);
-            boolean ownCover = address.startsWith(api.base() + "/api/cover/");
+            connection.setConnectTimeout(4500);
+            connection.setReadTimeout(8000);
+            boolean ownCover = api != null && address.startsWith(api.base() + "/api/cover/");
             connection.setInstanceFollowRedirects(!ownCover);
+            connection.setRequestProperty("User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36");
             if (ownCover) {
                 connection.setRequestProperty("X-Device-Id", deviceId());
                 connection.setRequestProperty("X-Device-Key", api.deviceKey);
+            } else if (address.contains("hdslb.com") || address.contains("bilibili.com")) {
+                connection.setRequestProperty("Referer", "https://www.bilibili.com/");
+            } else if (address.contains("douyinpic.com") || address.contains("douyin.com")) {
+                connection.setRequestProperty("Referer", "https://www.douyin.com/");
             }
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {
@@ -4010,24 +4462,13 @@ public final class PlayerActivity extends Activity {
                 byte[] buffer = new byte[8192];
                 int count;
                 while ((count = input.read(buffer)) != -1) {
-                    if (output.size() + count > 2 * 1024 * 1024) {
+                    if (output.size() + count > 3 * 1024 * 1024) {
                         return null;
                     }
                     output.write(buffer, 0, count);
                 }
             }
-            byte[] bytes = output.toByteArray();
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
-            int sample = 1;
-            while (bounds.outWidth / sample > 320 || bounds.outHeight / sample > 180) {
-                sample *= 2;
-            }
-            BitmapFactory.Options options = new BitmapFactory.Options();
-            options.inSampleSize = sample;
-            options.inPreferredConfig = Bitmap.Config.RGB_565;
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+            return output.toByteArray();
         } catch (IOException error) {
             return null;
         } finally {
@@ -4035,6 +4476,11 @@ public final class PlayerActivity extends Activity {
                 connection.disconnect();
             }
         }
+    }
+
+    private Bitmap downloadCover(String address) {
+        byte[] bytes = downloadCoverBytes(address);
+        return bytes == null ? null : decodeScaledBytes(bytes);
     }
 
     private void openSearch() {
