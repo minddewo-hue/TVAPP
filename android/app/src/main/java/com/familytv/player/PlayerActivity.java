@@ -98,6 +98,7 @@ public final class PlayerActivity extends Activity {
     private static final String SUBTITLES_ENABLED = "subtitles_enabled";
     private static final String MUTE_PLAYBACK = "mute_playback";
     private static final String IDLE_CACHE_ENABLED = "idle_cache_enabled";
+    private static final String AUTO_PLAY_NEXT = "auto_play_next";
     private static final String KIOSK_DISABLED = "kiosk_disabled";
     private static final String PARENT_PIN = "parent_pin";
     private static final String DEFAULT_PARENT_PIN = "1234";
@@ -240,6 +241,7 @@ public final class PlayerActivity extends Activity {
     private boolean homePending;
     private boolean directPlayback;
     private final Runnable scheduleRecheck = this::refreshPlaylist;
+    private Runnable pendingAutoNext;
     private long lastWatchAt;
     private TextView subtitleView;
     private final List<SubtitleCue> subtitleCues = new ArrayList<>();
@@ -612,6 +614,7 @@ public final class PlayerActivity extends Activity {
         handler.removeCallbacks(sleepTick);
         handler.removeCallbacks(cacheCleanup);
         handler.removeCallbacks(scheduleRecheck);
+        cancelAutoNext();
         if (prepared) {
             reportProgress(true);
             video.pause();
@@ -1678,8 +1681,14 @@ public final class PlayerActivity extends Activity {
             currentId = null;
             wantsPlayback = false;
             cache.pin(null);
-            openKidsHome();
-            openPostWatchChallenge(completed, item);
+            final int completionGen = ++playGeneration;
+            boolean autoNext = prefs == null || prefs.getBoolean(AUTO_PLAY_NEXT, true);
+            if (autoNext) {
+                showCenter("即将进入下一集…", true);
+            } else {
+                openKidsHome();
+            }
+            openPostWatchChallenge(completed, item, completionGen);
         });
         video.setOnErrorListener((player, what, extra) -> {
             if (currentId == null) {
@@ -2285,7 +2294,15 @@ public final class PlayerActivity extends Activity {
         }
     }
 
+    private void cancelAutoNext() {
+        if (pendingAutoNext != null) {
+            handler.removeCallbacks(pendingAutoNext);
+            pendingAutoNext = null;
+        }
+    }
+
     private void cancelCurrentWork() {
+        cancelAutoNext();
         downloading = false;
         if (prepareCall != null) {
             prepareCall.cancel();
@@ -2916,6 +2933,7 @@ public final class PlayerActivity extends Activity {
 
     private void openKidsHome() {
         if (scheduleBlocked) return;
+        cancelAutoNext();
         if (!prepared && currentId != null) {
             ++playGeneration;
             cancelCurrentWork();
@@ -2999,9 +3017,18 @@ public final class PlayerActivity extends Activity {
         });
     }
 
-    private void openPostWatchChallenge(String completedId, ServerApi.PlaylistItem item) {
-        final Runnable showFinishedMenu = () -> {
-            if (isFinishing()) return;
+    private void openPostWatchChallenge(String completedId, ServerApi.PlaylistItem item, int completionGen) {
+        final boolean autoNext = prefs == null || prefs.getBoolean(AUTO_PLAY_NEXT, true);
+        final Runnable afterFinish = () -> {
+            if (isFinishing() || !foreground || scheduleBlocked || completionGen != playGeneration) return;
+            if (autoNext) {
+                String nextId = pickAutoNextId(item);
+                if (nextId != null) {
+                    scheduleAutoNext(nextId, 1000, completionGen);
+                    return;
+                }
+            }
+            if (home == null) openKidsHome();
             String next = nextEpisode(item);
             String[] options = next == null ? new String[]{"今天看到这里", "回到选片"}
                 : new String[]{"今天看到这里", "回到选片", "播放下一集 · " + KidsHome.shortTitle(findItem(next).title)};
@@ -3013,7 +3040,7 @@ public final class PlayerActivity extends Activity {
         };
         final ServerApi currentApi = api;
         if (currentApi == null || completedId == null) {
-            showFinishedMenu.run();
+            afterFinish.run();
             return;
         }
         apiWorker.execute(() -> {
@@ -3024,11 +3051,13 @@ public final class PlayerActivity extends Activity {
             }
             final org.json.JSONObject loaded = challenge;
             runOnUiThread(() -> {
-                if (isFinishing()) return;
+                if (isFinishing() || !foreground || scheduleBlocked || completionGen != playGeneration) return;
                 if (loaded == null) {
-                    showFinishedMenu.run();
+                    afterFinish.run();
                     return;
                 }
+                // Quiz available: interrupt auto-play and let the child answer first.
+                hideCenter();
                 showTracked(ChallengeDialog.build(PlayerActivity.this, loaded, new ChallengeDialog.Listener() {
                     @Override
                     public void onSubmit(int selectedIndex, ChallengeDialog.ResultCallback cb) {
@@ -3058,11 +3087,60 @@ public final class PlayerActivity extends Activity {
 
                     @Override
                     public void onDone() {
-                        showFinishedMenu.run();
+                        afterFinish.run();
                     }
                 }), null);
             });
         });
+    }
+
+    private void scheduleAutoNext(String nextId, long delayMs, int completionGen) {
+        cancelAutoNext();
+        ServerApi.PlaylistItem nextItem = findItem(nextId);
+        if (nextItem == null) {
+            openKidsHome();
+            return;
+        }
+        String label = "即将播放下一集 · " + KidsHome.shortTitle(nextItem.title);
+        showBadge(label);
+        showCenter(label, true);
+        pendingAutoNext = () -> {
+            pendingAutoNext = null;
+            if (!foreground || scheduleBlocked || completionGen != playGeneration || home != null) return;
+            int idx = indexOf(nextId);
+            if (idx >= 0) {
+                play(idx);
+            } else {
+                openKidsHome();
+            }
+        };
+        handler.postDelayed(pendingAutoNext, delayMs);
+    }
+
+    private String pickAutoNextId(ServerApi.PlaylistItem completed) {
+        String episode = nextEpisode(completed);
+        if (episode != null && !prepareFailedIds.contains(episode)) return episode;
+        String completedId = completed == null ? "" : completed.id;
+        String topic = completed == null || completed.topic == null ? "" : completed.topic;
+        String cachedOtherTopic = null;
+        String sameTopicUnwatched = null;
+        String anyUnwatched = null;
+        for (ServerApi.PlaylistItem entry : playlist) {
+            if (entry.id.equals(completedId) || entry.played || entry.skipped
+                    || "skip".equals(entry.feedback) || "hard".equals(entry.feedback)
+                    || prepareFailedIds.contains(entry.id)) {
+                continue;
+            }
+            boolean isCached = cache != null && cache.contains(entry.id);
+            boolean sameTopic = !topic.isEmpty() && topic.equals(entry.topic);
+            if (isCached && sameTopic) return entry.id;
+            if (isCached && cachedOtherTopic == null) cachedOtherTopic = entry.id;
+            if (sameTopic && sameTopicUnwatched == null) sameTopicUnwatched = entry.id;
+            if (anyUnwatched == null) anyUnwatched = entry.id;
+        }
+        if (cachedOtherTopic != null) return cachedOtherTopic;
+        if (sameTopicUnwatched != null) return sameTopicUnwatched;
+        return anyUnwatched;
     }
 
     private String nextEpisode(ServerApi.PlaylistItem item) {
@@ -3741,12 +3819,14 @@ public final class PlayerActivity extends Activity {
 
     private void openPlaybackSettings() {
         String limitLabel = cache.limit <= 0 ? "自动管理" : formatBytes(cache.limit);
+        boolean autoNext = prefs.getBoolean(AUTO_PLAY_NEXT, true);
         String[] labels = {
             getString(R.string.playback_speed),
             getString(R.string.sleep_timer),
             getString(R.string.ab_loop),
             getString(R.string.subtitles),
             getString(R.string.mute_playback),
+            "自动连播下一集：" + (autoNext ? "开" : "关"),
             "本机视频缓存 · " + limitLabel
         };
         showTracked(new AlertDialog.Builder(this)
@@ -3760,7 +3840,12 @@ public final class PlayerActivity extends Activity {
                         case 2: openLoopDialog(); break;
                         case 3: toggleSubtitles(); break;
                         case 4: toggleMute(); break;
-                        case 5: openCacheSettings(); break;
+                        case 5:
+                            boolean next = !autoNext;
+                            prefs.edit().putBoolean(AUTO_PLAY_NEXT, next).apply();
+                            Toast.makeText(this, next ? "已开启自动连播下一集" : "已关闭自动连播下一集", Toast.LENGTH_SHORT).show();
+                            break;
+                        case 6: openCacheSettings(); break;
                         default: break;
                     }
                 });
