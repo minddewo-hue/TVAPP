@@ -3,9 +3,12 @@ package com.familytv.player;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Typeface;
+import android.graphics.drawable.StateListDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.view.KeyEvent;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -24,6 +27,7 @@ final class ChallengeDialog {
 
     private static final int BG = 0xFF151922;
     private static final int CARD = 0xFF232B3A;
+    private static final int CARD_FOCUSED = 0xFF2E4B63;
     private static final int GOLD = 0xFFFFD665;
     private static final int MINT = 0xFF80E3C2;
 
@@ -58,13 +62,30 @@ final class ChallengeDialog {
         Button skipOrFinish = new Button(ctx);
         skipOrFinish.setText("跳过，回首页");
         skipOrFinish.setTextColor(0xFFFFFFFF);
-        skipOrFinish.setBackground(roundRect(ctx, 0xFF343E52, 10));
+        tvFocus(skipOrFinish, 0xFF343E52);
         LinearLayout.LayoutParams finishLp = new LinearLayout.LayoutParams(dp(ctx, 180), dp(ctx, 44));
         finishLp.gravity = Gravity.END;
         finishLp.topMargin = dp(ctx, 10);
         root.addView(skipOrFinish, finishLp);
 
         AlertDialog dialog = new AlertDialog.Builder(ctx).setView(root).create();
+        // TV firmwares often ship dialogs without a visible focus ring, so the
+        // content view must own the keys and every control paints its own focus.
+        root.setFocusableInTouchMode(true);
+        root.setFocusable(true);
+        root.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        dialog.setOnKeyListener((d, keyCode, event) -> {
+            if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+            if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER
+                    || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                View focused = root.findFocus();
+                if (focused instanceof Button && focused.isClickable()) {
+                    focused.performClick();
+                    return true;
+                }
+            }
+            return false;
+        });
         skipOrFinish.setOnClickListener(v -> {
             dialog.dismiss();
             if (listener != null) listener.onDone();
@@ -83,7 +104,7 @@ final class ChallengeDialog {
                 btn.setText((char) ('A' + i) + ".  " + options.optString(i, ""));
                 btn.setTextSize(16);
                 btn.setTextColor(0xFFFFFFFF);
-                btn.setBackground(roundRect(ctx, CARD, 10));
+                tvFocus(btn, CARD);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
                 lp.bottomMargin = dp(ctx, 10);
                 optionsBox.addView(btn, lp);
@@ -97,7 +118,7 @@ final class ChallengeDialog {
                     }
                     if (listener != null) {
                         listener.onSubmit(index, (correct, stars, explanation, tip) -> {
-                            btn.setBackground(roundRect(ctx, correct ? 0xFF1F6E54 : 0xFF6B4E2E, 10));
+                            btn.setBackground(roundRect(ctx, correct ? 0xFF1F6E54 : 0xFF6B4E2E, 10, false));
                             String prefix = correct
                                 ? "答对了！" + (stars > 0 ? " +" + stars + " 颗探索星  " : "")
                                 : "很棒的思考！" + (stars > 0 ? " +" + stars + " 颗参与星  " : "");
@@ -109,7 +130,7 @@ final class ChallengeDialog {
                             }
                             skipOrFinish.setText("收下星星，回首页");
                             skipOrFinish.setTextColor(0xFF141820);
-                            skipOrFinish.setBackground(roundRect(ctx, GOLD, 10));
+                            skipOrFinish.setBackground(roundRect(ctx, GOLD, 10, false));
                             skipOrFinish.requestFocus();
                         });
                     }
@@ -132,10 +153,36 @@ final class ChallengeDialog {
     }
 
     private static GradientDrawable roundRect(Context ctx, int color, int radiusDp) {
+        return roundRect(ctx, color, radiusDp, true);
+    }
+
+    private static GradientDrawable roundRect(Context ctx, int color, int radiusDp, boolean stroke) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
         d.setCornerRadius(dp(ctx, radiusDp));
+        if (stroke) {
+            d.setStroke(dp(ctx, 2), 0x55FFD665);
+        }
         return d;
+    }
+
+    /** Paints a visible focus state for TV remotes, which otherwise hide the default focus ring. */
+    private static void tvFocus(Button btn, int baseColor) {
+        GradientDrawable normal = roundRect(btn.getContext(), baseColor, 10);
+        GradientDrawable focusedBase = roundRect(btn.getContext(), CARD_FOCUSED, 10);
+        focusedBase.setStroke(dp(btn.getContext(), 3), GOLD);
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused}, focusedBase);
+        states.addState(new int[]{-android.R.attr.state_enabled}, normal);
+        states.addState(new int[]{}, normal);
+        btn.setBackground(states);
+        btn.setFocusable(true);
+        btn.setFocusableInTouchMode(true);
+        btn.setOnFocusChangeListener((v, hasFocus) -> {
+            if (v instanceof TextView) {
+                ((TextView) v).setTextColor(hasFocus ? 0xFF141820 : 0xFFFFFFFF);
+            }
+        });
     }
 
     private static int dp(Context ctx, int v) {
