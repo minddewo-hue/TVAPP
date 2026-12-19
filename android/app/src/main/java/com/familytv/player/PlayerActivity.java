@@ -3035,14 +3035,6 @@ public final class PlayerActivity extends Activity {
                 }
             }
             if (home == null) openKidsHome();
-            String next = nextEpisode(item);
-            String[] options = next == null ? new String[]{"今天看到这里", "回到选片"}
-                : new String[]{"今天看到这里", "回到选片", "播放下一集 · " + KidsHome.shortTitle(findItem(next).title)};
-            showTracked(new AlertDialog.Builder(PlayerActivity.this).setTitle("这一集看完了")
-                .setItems(options, (d, i) -> {
-                    if (i == 0) askParentPin(this::confirmExitToTvHome);
-                    if (i == 2 && next != null && next.equals(nextEpisode(item))) play(indexOf(next));
-                }).create(), null);
         };
         final ServerApi currentApi = api;
         if (currentApi == null || completedId == null) {

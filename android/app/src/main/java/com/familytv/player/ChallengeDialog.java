@@ -5,6 +5,8 @@ import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.StateListDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.KeyEvent;
 import android.view.Gravity;
 import android.view.View;
@@ -60,15 +62,39 @@ final class ChallengeDialog {
         root.addView(actionTipView);
 
         Button skipOrFinish = new Button(ctx);
-        skipOrFinish.setText("跳过，回首页");
+        skipOrFinish.setText("跳过，继续播放 (20s)");
         skipOrFinish.setTextColor(0xFFFFFFFF);
         tvFocus(skipOrFinish, 0xFF343E52);
-        LinearLayout.LayoutParams finishLp = new LinearLayout.LayoutParams(dp(ctx, 180), dp(ctx, 44));
+        LinearLayout.LayoutParams finishLp = new LinearLayout.LayoutParams(dp(ctx, 210), dp(ctx, 44));
         finishLp.gravity = Gravity.END;
         finishLp.topMargin = dp(ctx, 10);
         root.addView(skipOrFinish, finishLp);
 
         AlertDialog dialog = new AlertDialog.Builder(ctx).setView(root).create();
+        final Handler handler = new Handler(Looper.getMainLooper());
+        final boolean[] completed = {false};
+        final boolean[] answered = {false};
+        final int[] countdown = {20};
+        final Runnable finishOnce = () -> {
+            if (completed[0]) return;
+            completed[0] = true;
+            handler.removeCallbacksAndMessages(null);
+            if (dialog.isShowing()) dialog.dismiss();
+            if (listener != null) listener.onDone();
+        };
+        final Runnable tick = new Runnable() {
+            @Override
+            public void run() {
+                if (completed[0] || !dialog.isShowing()) return;
+                countdown[0]--;
+                if (countdown[0] <= 0) {
+                    finishOnce.run();
+                    return;
+                }
+                skipOrFinish.setText((answered[0] ? "继续下一集 (" : "跳过，继续播放 (") + countdown[0] + "s)");
+                handler.postDelayed(this, 1000);
+            }
+        };
         // TV firmwares often ship dialogs without a visible focus ring, so the
         // content view must own the keys and every control paints its own focus.
         root.setFocusableInTouchMode(true);
@@ -86,15 +112,13 @@ final class ChallengeDialog {
             }
             return false;
         });
-        skipOrFinish.setOnClickListener(v -> {
-            dialog.dismiss();
-            if (listener != null) listener.onDone();
-        });
+        skipOrFinish.setOnClickListener(v -> finishOnce.run());
+        dialog.setOnCancelListener(d -> finishOnce.run());
+        dialog.setOnDismissListener(d -> handler.removeCallbacksAndMessages(null));
 
         JSONArray options = challenge.optJSONArray("options");
         Button firstOption = null;
         if (options != null) {
-            final boolean[] answered = {false};
             for (int i = 0; i < options.length(); i++) {
                 final int index = i;
                 Button btn = new Button(ctx);
@@ -113,11 +137,13 @@ final class ChallengeDialog {
                 btn.setOnClickListener(v -> {
                     if (answered[0]) return;
                     answered[0] = true;
+                    handler.removeCallbacks(tick);
                     for (int j = 0; j < optionsBox.getChildCount(); j++) {
                         optionsBox.getChildAt(j).setEnabled(false);
                     }
                     if (listener != null) {
                         listener.onSubmit(index, (correct, stars, explanation, tip) -> {
+                            if (completed[0]) return;
                             btn.setBackground(roundRect(ctx, correct ? 0xFF1F6E54 : 0xFF6B4E2E, 10, false));
                             String prefix = correct
                                 ? "答对了！" + (stars > 0 ? " +" + stars + " 颗探索星  " : "")
@@ -128,10 +154,12 @@ final class ChallengeDialog {
                                 actionTipView.setText("现实小灵感：" + tip);
                                 actionTipView.setVisibility(View.VISIBLE);
                             }
-                            skipOrFinish.setText("收下星星，回首页");
+                            countdown[0] = 6;
+                            skipOrFinish.setText("继续下一集 (" + countdown[0] + "s)");
                             skipOrFinish.setTextColor(0xFF141820);
                             skipOrFinish.setBackground(roundRect(ctx, GOLD, 10, false));
                             skipOrFinish.requestFocus();
+                            handler.postDelayed(tick, 1000);
                         });
                     }
                 });
@@ -139,7 +167,10 @@ final class ChallengeDialog {
         }
 
         final Button focusTarget = firstOption != null ? firstOption : skipOrFinish;
-        dialog.setOnShowListener(d -> focusTarget.requestFocus());
+        dialog.setOnShowListener(d -> {
+            focusTarget.requestFocus();
+            handler.postDelayed(tick, 1000);
+        });
         return dialog;
     }
 
