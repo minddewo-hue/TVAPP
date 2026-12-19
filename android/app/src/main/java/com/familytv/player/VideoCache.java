@@ -13,8 +13,9 @@ import java.util.HashSet;
 import java.util.Set;
 
 final class VideoCache {
-    static final long LIMIT_BYTES = 512L * 1024 * 1024;
-    static final long MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000;
+    static final long GB = 1024L * 1024 * 1024;
+    static final long WATCHED_MS = 24L * 60 * 60 * 1000;
+    private static final long RESERVE_BYTES = 512L * 1024 * 1024;
 
     private static final Object DISK_LOCK = new Object();
     private static final Set<File> ACTIVE_PARTIALS = new HashSet<>();
@@ -31,11 +32,19 @@ final class VideoCache {
     }
 
     private final File directory;
-    private final long limit;
+    volatile long limit;
+    private final Set<String> favorites = new HashSet<>();
+    private final java.util.Map<String,Long> watched = new java.util.HashMap<>();
+    private boolean synced;
     private final String base;
     private String pinned;
 
-    VideoCache(File directory, long limit, String serverBase) {
+    private final String deviceId;
+    private final String deviceKey;
+
+    VideoCache(File directory, long limit, String serverBase, String deviceId, String deviceKey) {
+        this.deviceKey = deviceKey;
+        this.deviceId = deviceId;
         this.directory = directory;
         this.limit = limit;
         this.base = ServerApi.normalize(serverBase);
@@ -53,8 +62,7 @@ final class VideoCache {
             long now = System.currentTimeMillis();
             if (now - file.lastModified() > 60000L) {
                 try {
-                    // Keep the seven-day TTL anchored to the last access, not
-                    // the original download time.
+                    // Expire idle files based on last access.
                     file.setLastModified(now);
                 } catch (RuntimeException ignored) {
                     // Best effort: playback still works if the mtime is stale.
@@ -94,28 +102,29 @@ final class VideoCache {
         }
     }
 
-    void retain(Set<String> ids, String currentId) {
+    void sync(java.util.List<ServerApi.PlaylistItem> items) {
         synchronized (DISK_LOCK) {
-            File[] entries = directory.listFiles(VideoCache::isComplete);
-            if (entries == null) {
-                return;
+            for (ServerApi.PlaylistItem item : items) {
+                String name = item.id + ".mp4";
+                if ("like".equals(item.feedback)) favorites.add(name);
+                else favorites.remove(name);
+                if (item.played && item.completedAt > 0) watched.put(name, item.completedAt);
+                else watched.remove(name);
             }
-            for (File file : entries) {
-                String name = file.getName();
-                String id = name.substring(0, name.length() - 4);
-                if (!ids.contains(id) && !id.equals(currentId)
-                        && !name.equals(pinned)) {
-                    file.delete();
-                }
-            }
+            synced = true;
         }
+    }
+
+    boolean contains(String id) {
+        return fileFor(id).length() > 0;
     }
 
     File download(String id, String address, Cancellation cancelled, Progress progress) {
         if (cancelled == null) {
             throw new IllegalArgumentException("Missing download cancellation");
         }
-        if (!isAddressAllowed(id, address)) {
+        boolean relay = isAddressAllowed(id, address);
+        if (!relay && !address.startsWith("https://")) {
             throw new IllegalArgumentException("Unexpected video address");
         }
         if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
@@ -125,13 +134,17 @@ final class VideoCache {
         if (hit != null) {
             return hit;
         }
-        for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        for (int attempt = 0; attempt < (relay ? MAX_ATTEMPTS : 1); attempt++) {
             if (cancelled.requested()) {
                 return null;
             }
             try {
                 return downloadOne(id, address, cancelled, progress);
+            } catch (Full error) {
+                partialFor(id).delete();
+                return null;
             } catch (IOException error) {
+                partialFor(id).delete();
                 if (cancelled.requested()) {
                     return null;
                 }
@@ -156,7 +169,7 @@ final class VideoCache {
             }
             offset = 0;
         }
-        HttpURLConnection connection = open(address, offset);
+        HttpURLConnection connection = open(address, offset, isAddressAllowed(id, address));
         int status;
         try {
             status = connection.getResponseCode();
@@ -205,7 +218,7 @@ final class VideoCache {
                 throw new IOException("Video exceeds the cache limit");
             }
             if (remaining > 0) {
-                reserve(remaining);
+                reserve(offset + remaining);
             }
             try (InputStream input = connection.getInputStream()) {
                 return store(id, partial, input, offset, total, remaining, append,
@@ -230,6 +243,7 @@ final class VideoCache {
             try (FileOutputStream output = new FileOutputStream(partial, append)) {
                 byte[] buffer = new byte[64 * 1024];
                 long written = offset;
+                long reserved = remaining >= 0 ? offset + remaining : 0;
                 long lastProgress = 0;
                 for (int count; (count = input.read(buffer)) != -1; ) {
                     if (cancelled.requested()) {
@@ -237,6 +251,10 @@ final class VideoCache {
                     }
                     if (written + count > limit || (total >= 0 && written + count > total)) {
                         throw new IOException("Download exceeded the expected size");
+                    }
+                    if (written + count > reserved) {
+                        reserved = Math.min(limit, written + 4L * 1024 * 1024);
+                        reserve(reserved);
                     }
                     output.write(buffer, 0, count);
                     written += count;
@@ -284,6 +302,8 @@ final class VideoCache {
         }
     }
 
+    private static class Full extends IOException {}
+
     private void reserve(long incoming) throws IOException {
         synchronized (DISK_LOCK) {
             if (incoming > limit) {
@@ -301,19 +321,22 @@ final class VideoCache {
             for (File file : entries) {
                 size += file.length();
             }
+            // A prefetch must not displace another unwatched video in a full queue.
+            long target = limit;
             for (File file : entries) {
-                if (size + incoming <= limit) {
+                if (size + incoming <= target && directory.getUsableSpace() >= RESERVE_BYTES + incoming) {
                     return;
                 }
-                if (!file.getName().equals(pinned)) {
+                if (!file.getName().equals(pinned) && !favorites.contains(file.getName())
+                        && (incoming == 0 || watched.containsKey(file.getName()))) {
                     long length = file.length();
                     if (file.delete()) {
                         size -= length;
                     }
                 }
             }
-            if (size + incoming > limit) {
-                throw new IOException("Insufficient cache space");
+            if (size + incoming > limit || directory.getUsableSpace() < RESERVE_BYTES + incoming) {
+                throw new Full();
             }
         }
     }
@@ -329,14 +352,17 @@ final class VideoCache {
                 }
             }
             File[] complete = directory.listFiles(VideoCache::isComplete);
-            if (complete != null) {
-                long cutoff = System.currentTimeMillis() - MAX_AGE_MS;
+            if (complete != null && synced) {
+                long cutoff = System.currentTimeMillis() - WATCHED_MS;
                 for (File file : complete) {
-                    if ((file.length() == 0 || file.lastModified() < cutoff)
+                    Long completed = watched.get(file.getName());
+                    if ((file.length() == 0 || (completed != null && completed <= cutoff))
+                            && !favorites.contains(file.getName())
                             && !file.getName().equals(pinned)) {
                         file.delete();
                     }
                 }
+                try { reserve(0); } catch (IOException ignored) { /* No evictable files left. */ }
             }
         }
     }
@@ -353,13 +379,19 @@ final class VideoCache {
         }
     }
 
-    private HttpURLConnection open(String address, long offset) throws IOException {
+    private HttpURLConnection open(String address, long offset, boolean relay) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
         connection.setReadTimeout(READ_TIMEOUT_MS);
         connection.setRequestProperty("Accept", "video/mp4, application/octet-stream");
         connection.setRequestProperty("Accept-Encoding", "identity");
+        if (relay) {
+            connection.setRequestProperty("X-Device-Id", deviceId);
+            connection.setRequestProperty("X-Device-Key", deviceKey);
+        } else if (connection.getURL().getHost().endsWith(".bilivideo.com")) {
+            connection.setRequestProperty("Referer", "https://www.bilibili.com/");
+        }
         connection.setRequestProperty("Range", "bytes=" + offset + "-");
         return connection;
     }

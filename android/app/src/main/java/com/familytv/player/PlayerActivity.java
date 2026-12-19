@@ -15,12 +15,14 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -35,7 +37,11 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.util.Log;
 import android.util.SparseLongArray;
 import android.util.TypedValue;
@@ -51,13 +57,16 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.GridView;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
@@ -82,53 +91,49 @@ public final class PlayerActivity extends Activity {
     private static final String TAG = "FamilyTvPlayer";
     private static final String PREFS = KioskState.PREFS;
     private static final String SERVER_ADDRESS = "server_address";
-    private static final String DEFAULT_SERVER = "http://192.168.2.53:8787";
+    private static final String DEFAULT_SERVER = "http://192.168.11.126:8787";
     private static final String DEVICE_ID = "device_id";
     private static final String PLAYBACK_SPEED = "playback_speed";
-    private static final String PLAYBACK_MODE = "playback_mode";
-    private static final String SEARCH_HISTORY = "search_history";
     private static final String DEVICE_NAME = "device_name";
     private static final String SUBTITLES_ENABLED = "subtitles_enabled";
+    private static final String MUTE_PLAYBACK = "mute_playback";
+    private static final String KIOSK_DISABLED = "kiosk_disabled";
     private static final String PARENT_PIN = "parent_pin";
     private static final String DEFAULT_PARENT_PIN = "1234";
+    private static final String SEARCH_PIN_REQUIRED = "search_pin_required";
+    private static final String HOME_ON_LAUNCH = "home_on_launch";
     private static final String COOCAA_HOME_ACTION = "coocaa.intent.action.HOME_MAIN";
     private static final String COOCAA_HOME_CATEGORY = "android.intent.category.HOME.CC_MAIN";
     private static final String COOCAA_HOME_ACTION_ALT = "coocaa.intent.action.HOME";
     private static final String COOCAA_HOME_CATEGORY_ALT = "android.intent.category.HOME.CC";
-    private static final int SEARCH_HISTORY_MAX = 5;
     private static final long POLL_INTERVAL_MS = 30000;
     private static final long PROGRESS_INTERVAL_MS = 5000;
-    private static final long PREFETCH_DELAY_MS = 3000;
     private static final long RECOMMEND_COOLDOWN_MS = 60000;
-    private static final long CACHE_CLEANUP_INTERVAL_MS = 6L * 60 * 60 * 1000;
+    private static final long CACHE_CLEANUP_INTERVAL_MS = 10L * 60 * 1000;
     private static final int MAX_PREPARE_FAILURES = 3;
     private static final long PREPARE_RETRY_DELAY_MS = 800;
     private static final int RESUME_MIN_POSITION_MS = 5000;
+    private static final int HOME_GRID_MAX = 12;
+    private static final int HOME_RESUME_MAX = 8;
     private static final int SEEK_STEP_MS = 5000;
     private static final int OVERLAY_DURATION_MS = 4000;
-    private static final long NEXT_UP_WINDOW_MS = 30000;
-    private static final long NEXT_UP_OVERLAY_MS = 8000;
-    private static final long NEXT_UP_MIN_DURATION_MS = 60000;
-    private static final int MODE_SEQUENCE = 0;
-    private static final int MODE_REPEAT_ONE = 1;
-    private static final int MODE_REPEAT_ALL = 2;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService apiWorker = Executors.newSingleThreadExecutor();
-    private final ExecutorService searchWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService downloadWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService prepareWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService eventWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService recommendWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService imageWorker = Executors.newFixedThreadPool(2);
     private final List<ServerApi.PlaylistItem> playlist = new ArrayList<>();
-    private final List<String> defaultKeywords = new ArrayList<>();
     private final Map<String, Bitmap> coverCache = new HashMap<>();
     private final SparseLongArray keyDownAt = new SparseLongArray();
 
     private SharedPreferences prefs;
     private ServerApi api;
-    private VideoCache cache;
+    private volatile VideoCache cache;
+    private boolean filling;
+    private final Map<String,Long> retryCacheAt = new HashMap<>();
     private AppUpdater updater;
     private VideoPlayerView video;
     private LinearLayout overlay;
@@ -136,11 +141,6 @@ public final class PlayerActivity extends Activity {
     private TextView title;
     private TextView detail;
     private TextView hint;
-    private LinearLayout nextUpCard;
-    private ImageView nextUpCover;
-    private TextView nextUpLabel;
-    private TextView nextUpTitle;
-    private TextView nextUpMeta;
     private TextView seekBadge;
     private ProgressBar progress;
     private LinearLayout center;
@@ -151,6 +151,12 @@ public final class PlayerActivity extends Activity {
     private AlertDialog historyDialog;
     private AlertDialog coverDialog;
     private AlertDialog searchDialog;
+    private KidsHome home;
+    private final HomeRows.Position homePosition = new HomeRows.Position();
+    private final Map<String,String> listSelection = new HashMap<>();
+    private String focusedId;
+    private long lastPositionMs;
+    private int warnedAt;
     private AlertDialog settingsDialog;
     private TextView settingsStatus;
     private AudioManager audioManager;
@@ -161,12 +167,11 @@ public final class PlayerActivity extends Activity {
 
     private boolean prepared;
     private boolean failed;
-    private boolean foreground;
+    private volatile boolean foreground;
     private boolean wantsPlayback = true;
     private boolean refreshing;
     private boolean refreshAgain;
     private boolean downloading;
-    private boolean searchBusy;
     private boolean recommendInFlight;
     private boolean serverError;
     private boolean eventsRunning;
@@ -182,18 +187,15 @@ public final class PlayerActivity extends Activity {
     private long lastProgressAt;
     private long lastStateAt;
     private String currentId;
-    private String nextUpAnnouncedId;
     private String lastPlayedId;
     private long lastPlayedAddedAt;
-    private CancelFlag downloadCancellation;
-    private boolean progressInFlight;
+    private int progressInFlight;
     private boolean stateInFlight;
     private boolean statePending;
     private String lastStateId = "";
     private long lastStatePosition = -1;
     private boolean lastStatePlaying;
     private float playbackSpeed = 1f;
-    private int playbackMode = MODE_SEQUENCE;
     private int loopA = -1;
     private int loopB = -1;
     private long lastLoopSeekAt;
@@ -204,17 +206,48 @@ public final class PlayerActivity extends Activity {
     private long todayWatchMs;
     private int dailyGoalMinutes;
     private boolean dailyGoalPause;
+    private long continuousWatchMs = 0L;
+    private static final long EYE_BREAK_INTERVAL_MS = 20L * 60L * 1000L;
     private boolean dailyGoalNotified;
     private long dailyGoalDayStart;
+    private String homeSnapshot = "";
+    private boolean emptyLibrary;
+
+    private String budgetKey() {
+        if (getPackageName().endsWith(".test") && getIntent().getBooleanExtra("smoke", false)) {
+            return "smoke." + getIntent().getStringExtra("run");
+        }
+        return "used." + api.base();
+    }
+
+    private long usedToday() {
+        String key = budgetKey();
+        return prefs.getLong(key+".day", 0) == dayStartMillis() ? prefs.getLong(key, 0) : 0;
+    }
+    private volatile boolean scheduleBlocked;
+    private String scheduleBlockReason = "";
+    private long scheduleNextAllowedAt;
+    private boolean scheduleAdvisoryShown;
+    private boolean homePending;
+    private boolean directPlayback;
+    private final Runnable scheduleRecheck = this::refreshPlaylist;
     private long lastWatchAt;
     private TextView subtitleView;
     private final List<SubtitleCue> subtitleCues = new ArrayList<>();
     private String subtitleId = "";
     private boolean subtitlesEnabled;
+    private boolean mutePlayback;
     private AlertDialog reportDialog;
     private final List<AlertDialog> activeDialogs = new ArrayList<>();
     private final Set<String> prepareFailedIds = new HashSet<>();
     private long suppressPlaybackKeysUntil;
+    private FrameLayout homeLayer;
+    private FrameLayout pinOverlay;
+    private TextView pinDots;
+    private TextView pinError;
+    private Button pinFirstKey;
+    private final StringBuilder pinEntry = new StringBuilder();
+    private Runnable pinAction;
     private DevicePolicyManager devicePolicy;
     private ComponentName adminComponent;
     private boolean kioskPromptShown;
@@ -323,7 +356,6 @@ public final class PlayerActivity extends Activity {
             refreshProgress();
             checkLoop();
             renderOverlay();
-            maybeAnnounceNext();
             updateSubtitle();
             reportProgress(false);
             handler.postDelayed(this, 250);
@@ -361,6 +393,7 @@ public final class PlayerActivity extends Activity {
             final VideoCache currentCache = cache;
             if (currentCache != null) {
                 downloadWorker.execute(currentCache::removeIncomplete);
+                fillCache();
             }
             handler.postDelayed(this, CACHE_CLEANUP_INTERVAL_MS);
         }
@@ -374,6 +407,7 @@ public final class PlayerActivity extends Activity {
         adminComponent = new ComponentName(this, FamilyDeviceAdmin.class);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        applyLaunchOptions(getIntent());
         if (KioskState.isExited(this)) {
             if (isUserLaunch(getIntent())) {
                 prefs.edit().remove(KioskState.EXIT_TO_TV).apply();
@@ -383,26 +417,29 @@ public final class PlayerActivity extends Activity {
                 return;
             }
         }
+        homePending = prefs.getBoolean(HOME_ON_LAUNCH, true);
         playbackSpeed = prefs.getFloat(PLAYBACK_SPEED, 1f);
         if (Float.isNaN(playbackSpeed) || Float.isInfinite(playbackSpeed)
                 || playbackSpeed < 0.25f || playbackSpeed > 3f) {
             playbackSpeed = 1f;
         }
-        playbackMode = prefs.getInt(PLAYBACK_MODE, MODE_SEQUENCE);
-        if (playbackMode < MODE_SEQUENCE || playbackMode > MODE_REPEAT_ALL) {
-            playbackMode = MODE_SEQUENCE;
-        }
         subtitlesEnabled = prefs.getBoolean(SUBTITLES_ENABLED, true);
+        mutePlayback = prefs.getBoolean(MUTE_PLAYBACK, false);
         dailyGoalDayStart = dayStartMillis();
-        String address = prefs.getString(SERVER_ADDRESS, DEFAULT_SERVER);
+        String address = prefs.getString(SERVER_ADDRESS, getPackageName().endsWith(".preview")
+            ? "http://127.0.0.1:18788" : DEFAULT_SERVER);
+        if (getPackageName().endsWith(".test") && getIntent().getBooleanExtra("smoke", false)) {
+            address = "http://127.0.0.1:18787";
+            mutePlayback = true;
+            homePending = true;
+        }
         try {
             address = ServerApi.normalize(address);
         } catch (IllegalArgumentException error) {
             address = DEFAULT_SERVER;
         }
-        api = new ServerApi(address, deviceId());
-        cache = new VideoCache(new File(getCacheDir(), "videos"),
-            VideoCache.LIMIT_BYTES, api.base());
+        api = new ServerApi(address, deviceId(), deviceKey(address));
+        cache = createCache();
         downloadWorker.execute(cache::removeIncomplete);
         updater = new AppUpdater(this);
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
@@ -465,15 +502,58 @@ public final class PlayerActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        String previousServer = api == null ? null : api.base();
+        applyLaunchOptions(intent);
         if (!KioskState.isExited(this)) {
+            resetServerIfChanged(previousServer);
             return;
         }
         if (isUserLaunch(intent)) {
             prefs.edit().remove(KioskState.EXIT_TO_TV).apply();
+            resetServerIfChanged(previousServer);
             return;
         }
         exitToTvHomeSilently();
         finishAndRemoveTask();
+    }
+
+    private void applyLaunchOptions(Intent intent) {
+        if (intent == null || prefs == null) {
+            return;
+        }
+        if (intent.hasExtra("server_address")) {
+            try {
+                String address = ServerApi.normalize(intent.getStringExtra("server_address"));
+                prefs.edit().putString(SERVER_ADDRESS, address).apply();
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        if (intent.hasExtra("mute_playback")) {
+            mutePlayback = intent.getBooleanExtra("mute_playback", false);
+            prefs.edit().putBoolean(MUTE_PLAYBACK, mutePlayback).apply();
+            if (video != null) {
+                video.setVolume(mutePlayback ? 0f : 1f);
+            }
+        }
+        if (intent.hasExtra("disable_kiosk")) {
+            prefs.edit().putBoolean(KIOSK_DISABLED,
+                intent.getBooleanExtra("disable_kiosk", false)).apply();
+        }
+    }
+
+    private void resetServerIfChanged(String previousServer) {
+        if (api == null || previousServer == null) {
+            return;
+        }
+        String target = previousServer;
+        try {
+            target = ServerApi.normalize(
+                prefs.getString(SERVER_ADDRESS, previousServer));
+        } catch (IllegalArgumentException ignored) {
+        }
+        if (!previousServer.equals(target)) {
+            resetServer(target);
+        }
     }
 
     @Override
@@ -485,6 +565,7 @@ public final class PlayerActivity extends Activity {
         handler.removeCallbacks(updateProgress);
         handler.removeCallbacks(sleepTick);
         handler.removeCallbacks(cacheCleanup);
+        handler.removeCallbacks(scheduleRecheck);
         if (prepared) {
             reportProgress(true);
             video.pause();
@@ -529,7 +610,6 @@ public final class PlayerActivity extends Activity {
         }
         activeDialogs.clear();
         apiWorker.shutdownNow();
-        searchWorker.shutdownNow();
         downloadWorker.shutdownNow();
         prepareWorker.shutdownNow();
         eventWorker.shutdownNow();
@@ -552,6 +632,16 @@ public final class PlayerActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int keyCode = event.getKeyCode();
+        if (isPinShowing()) {
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                int digit = pinDigitForKey(keyCode);
+                if (digit >= 0) {
+                    appendPinDigit(digit);
+                    return true;
+                }
+            }
+            return super.dispatchKeyEvent(event);
+        }
         if (isDialogShowing()) {
             if (keyCode == KeyEvent.KEYCODE_VOLUME_UP
                     || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
@@ -564,6 +654,13 @@ public final class PlayerActivity extends Activity {
                 dialog.dispatchKeyEvent(event);
             }
             return true;
+        }
+        if (home != null) {
+            if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_BACK) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) openMenu();
+                return true;
+            }
+            return super.dispatchKeyEvent(event);
         }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             keyDownAt.put(keyCode, SystemClock.uptimeMillis());
@@ -627,7 +724,7 @@ public final class PlayerActivity extends Activity {
                 return true;
             case KeyEvent.KEYCODE_BACK:
                 if (event.getRepeatCount() == 0) {
-                    openMenu();
+                    openKidsHome();
                 }
                 return true;
             case KeyEvent.KEYCODE_MENU:
@@ -667,6 +764,10 @@ public final class PlayerActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (isPinShowing()) {
+            hidePinPad();
+            return;
+        }
         if (isDialogShowing()) {
             AlertDialog dialog = activeDialogs.get(activeDialogs.size() - 1);
             if (dialog != null && dialog.isShowing()) {
@@ -674,7 +775,7 @@ public final class PlayerActivity extends Activity {
                 return;
             }
         }
-        openMenu();
+        if (home == null) openKidsHome(); else openMenu();
     }
 
     boolean updatesLocked() {
@@ -686,6 +787,9 @@ public final class PlayerActivity extends Activity {
     }
 
     private void applyKioskPolicy() {
+        if (prefs != null && prefs.getBoolean(KIOSK_DISABLED, false)) {
+            return;
+        }
         if (!isDeviceOwner()) {
             return;
         }
@@ -701,6 +805,10 @@ public final class PlayerActivity extends Activity {
     }
 
     private void startKiosk() {
+        if (getPackageName().endsWith(".test") || getPackageName().endsWith(".preview")) return;
+        if (prefs != null && prefs.getBoolean(KIOSK_DISABLED, false)) {
+            return;
+        }
         systemFlowUntil = 0;
         if (isInLockTaskMode() || kioskPromptShown) {
             return;
@@ -742,6 +850,26 @@ public final class PlayerActivity extends Activity {
         return id;
     }
 
+    private String deviceKey(String address) {
+        String name = "pairKey." + ServerApi.normalize(address);
+        String key = prefs.getString(name, "");
+        if (key.isEmpty()) {
+            key = UUID.randomUUID().toString();
+            prefs.edit().putString(name, key).apply();
+        }
+        return key;
+    }
+
+    private String pairingCode() {
+        try {
+            byte[] hash = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(api.deviceKey.getBytes("UTF-8"));
+            return String.format("%02x%02x%02x",hash[0],hash[1],hash[2]);
+        } catch (java.security.NoSuchAlgorithmException | java.io.UnsupportedEncodingException e) {
+            return "";
+        }
+    }
+
     private String deviceName() {
         String name = prefs.getString(DEVICE_NAME, "").trim();
         return name.isEmpty() ? Build.MODEL : name;
@@ -766,6 +894,32 @@ public final class PlayerActivity extends Activity {
     }
 
     private void checkDailyGoal() {
+        if (dailyGoalPause && dailyGoalMinutes > 0) {
+            long left = dailyGoalMinutes * 60000L - todayWatchMs;
+            if (left <= 0) {
+                if (!scheduleBlocked) {
+                    scheduleBlocked = true;
+                    scheduleBlockReason = "daily_limit";
+                    wantsPlayback = false;
+                    closeHome();
+                    reportProgress(true, true);
+                    cancelCurrentWork();
+                    prepared = false;
+                    video.stopPlayback();
+                    currentId = null;
+                    playlist.clear();
+                    homePending = true;
+                    overlay.setVisibility(View.GONE);
+                    showCenter(scheduleMessage(), false);
+                    handler.postDelayed(scheduleRecheck, 10000);
+                }
+                return;
+            }
+            int mark = left <= 60000 ? 1 : left <= 300000 ? 5 : 0;
+            if (mark != warnedAt && mark > 0 && prepared) showBadge("还可看 " + mark + " 分钟");
+            warnedAt = mark;
+            return;
+        }
         long dayStart = dayStartMillis();
         if (dayStart != dailyGoalDayStart) {
             dailyGoalDayStart = dayStart;
@@ -917,6 +1071,15 @@ public final class PlayerActivity extends Activity {
         updateSubtitle();
         showBadge(getString(subtitlesEnabled
             ? R.string.subtitles_on : R.string.subtitles_off));
+    }
+
+    private void toggleMute() {
+        mutePlayback = !mutePlayback;
+        prefs.edit().putBoolean(MUTE_PLAYBACK, mutePlayback).apply();
+        if (video != null) {
+            video.setVolume(mutePlayback ? 0f : 1f);
+        }
+        showBadge(getString(mutePlayback ? R.string.mute_on : R.string.mute_off));
     }
 
     private void registerNoisyReceiver() {
@@ -1096,26 +1259,28 @@ public final class PlayerActivity extends Activity {
         video = new VideoPlayerView(this);
         video.setFocusable(false);
         video.setPlaybackSpeed(playbackSpeed);
+        video.setVolume(mutePlayback ? 0f : 1f);
         root.addView(video, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
             Gravity.CENTER));
 
         overlay = new LinearLayout(this);
         overlay.setOrientation(LinearLayout.VERTICAL);
-        overlay.setPadding(dp(36), dp(40), dp(36), dp(24));
+        overlay.setPadding(dp(26), dp(38), dp(26), dp(10));
         overlay.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[] {0x000B191C, 0xF20B191C, 0xFF0B191C}));
+            new int[] {0x00000000, 0x99000000, 0xE9111216}));
         root.addView(overlay, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM));
 
         status = addText(14, 0xFFF8D583);
         status.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        title = addText(28, 0xFFF5F2E8);
+        title = addText(19, 0xFFFFFFFF);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        title.setMaxLines(2);
+        title.setMaxLines(1);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         detail = addText(14, 0xFFD2E0DB);
+        detail.setVisibility(View.GONE);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFFF8D583));
         progress.setProgressBackgroundTintList(
@@ -1125,68 +1290,7 @@ public final class PlayerActivity extends Activity {
         bar.setMargins(0, dp(12), 0, dp(8));
         overlay.addView(progress, bar);
         hint = addText(13, 0xFFAFC2BA);
-
-        nextUpCard = new LinearLayout(this);
-        nextUpCard.setOrientation(LinearLayout.HORIZONTAL);
-        nextUpCard.setGravity(Gravity.CENTER_VERTICAL);
-        nextUpCard.setPadding(dp(10), dp(10), dp(14), dp(10));
-        GradientDrawable nextUpBackground = new GradientDrawable();
-        nextUpBackground.setColor(0xE614211D);
-        nextUpBackground.setCornerRadius(dp(12));
-        nextUpBackground.setStroke(dp(1), 0x33F5F2E8);
-        nextUpCard.setBackground(nextUpBackground);
-        LinearLayout.LayoutParams nextUpParams = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT);
-        nextUpParams.topMargin = dp(16);
-        overlay.addView(nextUpCard, nextUpParams);
-        nextUpCard.setVisibility(View.GONE);
-
-        nextUpCover = new ImageView(this);
-        nextUpCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        GradientDrawable nextUpCoverBackground = new GradientDrawable();
-        nextUpCoverBackground.setColor(0xFF16231E);
-        nextUpCoverBackground.setCornerRadius(dp(8));
-        nextUpCover.setBackground(nextUpCoverBackground);
-        nextUpCover.setClipToOutline(true);
-        LinearLayout.LayoutParams nextUpCoverParams = new LinearLayout.LayoutParams(
-            dp(120), dp(68));
-        nextUpCoverParams.setMargins(0, 0, dp(12), 0);
-        nextUpCard.addView(nextUpCover, nextUpCoverParams);
-
-        LinearLayout nextUpBody = new LinearLayout(this);
-        nextUpBody.setOrientation(LinearLayout.VERTICAL);
-        nextUpLabel = new TextView(this);
-        nextUpLabel.setTextSize(12);
-        nextUpLabel.setTextColor(0xFFF8D583);
-        nextUpLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        nextUpBody.addView(nextUpLabel, new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT));
-        nextUpTitle = new TextView(this);
-        nextUpTitle.setTextSize(15);
-        nextUpTitle.setTextColor(0xFFF5F2E8);
-        nextUpTitle.setMaxLines(2);
-        nextUpTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams nextUpTitleParams = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT);
-        nextUpTitleParams.topMargin = dp(3);
-        nextUpBody.addView(nextUpTitle, nextUpTitleParams);
-
-        nextUpMeta = new TextView(this);
-        nextUpMeta.setTextSize(11);
-        nextUpMeta.setTextColor(0xFFAFC2BA);
-        nextUpMeta.setMaxLines(2);
-        nextUpMeta.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams nextUpMetaParams = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT);
-        nextUpMetaParams.topMargin = dp(4);
-        nextUpBody.addView(nextUpMeta, nextUpMetaParams);
-        nextUpMeta.setVisibility(View.GONE);
-        nextUpCard.addView(nextUpBody, new LinearLayout.LayoutParams(
-            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        hint.setVisibility(View.GONE);
 
         center = new LinearLayout(this);
         center.setOrientation(LinearLayout.VERTICAL);
@@ -1254,8 +1358,149 @@ public final class PlayerActivity extends Activity {
         subtitleView.setVisibility(View.GONE);
         root.addView(subtitleView, subtitleParams);
 
+        // Keep home below the PIN pad even when a playlist refresh rebuilds it.
+        homeLayer = new FrameLayout(this);
+        root.addView(homeLayer, new FrameLayout.LayoutParams(-1, -1));
+        buildPinPad(root);
         root.setOnClickListener(view -> togglePlayback());
         setContentView(root);
+    }
+
+    private void buildPinPad(FrameLayout root) {
+        pinOverlay = new FrameLayout(this);
+        pinOverlay.setBackgroundColor(0xB30B1210);
+        pinOverlay.setClickable(true);
+        pinOverlay.setVisibility(View.GONE);
+        root.addView(pinOverlay, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(20), dp(12), dp(20), dp(10));
+        GradientDrawable cardBackground = new GradientDrawable();
+        cardBackground.setColor(0xF20B191C);
+        cardBackground.setCornerRadius(dp(20));
+        cardBackground.setStroke(dp(1), 0x33F5F2E8);
+        card.setBackground(cardBackground);
+        FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(
+            dp(440), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        pinOverlay.addView(card, cardParams);
+
+        TextView title = new TextView(this);
+        title.setText(R.string.parent_settings);
+        title.setTextSize(17);
+        title.setTextColor(0xFFF5F2E8);
+        title.setGravity(Gravity.CENTER);
+        card.addView(title, matchWrap());
+
+        TextView message = new TextView(this);
+        message.setText(R.string.parent_pin_message);
+        message.setTextSize(12);
+        message.setTextColor(0xFFAFC2BA);
+        message.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams messageParams = matchWrap();
+        messageParams.topMargin = dp(3);
+        card.addView(message, messageParams);
+
+        pinDots = new TextView(this);
+        pinDots.setTextSize(20);
+        pinDots.setTextColor(0xFFF8D583);
+        pinDots.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams dotsParams = matchWrap();
+        dotsParams.topMargin = dp(6);
+        card.addView(pinDots, dotsParams);
+
+        pinError = new TextView(this);
+        pinError.setTextSize(12);
+        pinError.setTextColor(0xFFF2A6A0);
+        pinError.setGravity(Gravity.CENTER);
+        pinError.setVisibility(View.GONE);
+        card.addView(pinError, matchWrap());
+
+        String[] keys = {"1", "2", "3", "4", "5", "6", "7", "8", "9",
+            "0", "clear", "ok"};
+        for (int row = 0; row < 3; row++) {
+            LinearLayout keyRow = new LinearLayout(this);
+            keyRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowParams = matchWrap();
+            rowParams.topMargin = dp(5);
+            card.addView(keyRow, rowParams);
+            for (int col = 0; col < 4; col++) {
+                String key = keys[row * 4 + col];
+                Button button = new Button(this);
+                button.setAllCaps(false);
+                button.setMinWidth(0);
+                button.setMinHeight(dp(44));
+                button.setPadding(0, 0, 0, 0);
+                button.setBackground(pinKeyBackground());
+                button.setBackgroundTintList(null);
+                button.setTextColor(pinKeyTextColor());
+                if ("clear".equals(key)) {
+                    button.setText(R.string.pin_clear);
+                    button.setTextSize(14);
+                    button.setOnClickListener(view -> {
+                        pinEntry.setLength(0);
+                        renderPinEntry();
+                    });
+                } else if ("ok".equals(key)) {
+                    button.setText(R.string.confirm);
+                    button.setTextSize(14);
+                    button.setOnClickListener(view -> submitPinEntry());
+                } else {
+                    button.setText(key);
+                    button.setTextSize(18);
+                    button.setOnClickListener(view ->
+                        appendPinDigit(key.charAt(0) - '0'));
+                    if (pinFirstKey == null) {
+                        pinFirstKey = button;
+                    }
+                }
+                LinearLayout.LayoutParams keyParams = new LinearLayout.LayoutParams(
+                    0, dp(44), 1f);
+                keyParams.setMargins(dp(3), 0, dp(3), 0);
+                keyRow.addView(button, keyParams);
+            }
+        }
+
+        Button cancel = new Button(this);
+        cancel.setAllCaps(false);
+        cancel.setText(R.string.cancel);
+        cancel.setTextSize(14);
+        cancel.setMinHeight(dp(36));
+        cancel.setBackground(pinKeyBackground());
+        cancel.setBackgroundTintList(null);
+        cancel.setTextColor(pinKeyTextColor());
+        cancel.setOnClickListener(view -> hidePinPad());
+        LinearLayout.LayoutParams cancelParams = matchWrap();
+        cancelParams.topMargin = dp(6);
+        card.addView(cancel, cancelParams);
+    }
+
+    private StateListDrawable pinKeyBackground() {
+        GradientDrawable normal = new GradientDrawable();
+        normal.setColor(0xFF16231E);
+        normal.setCornerRadius(dp(10));
+        normal.setStroke(dp(1), 0x1AF5F2E8);
+        GradientDrawable focused = new GradientDrawable();
+        focused.setColor(0xFFF8D583);
+        focused.setCornerRadius(dp(10));
+        focused.setStroke(dp(2), 0xFFF8D583);
+        StateListDrawable background = new StateListDrawable();
+        background.addState(new int[] {android.R.attr.state_pressed}, focused);
+        background.addState(new int[] {android.R.attr.state_focused}, focused);
+        background.addState(new int[0], normal);
+        return background;
+    }
+
+    private ColorStateList pinKeyTextColor() {
+        int[][] states = {
+            {android.R.attr.state_pressed},
+            {android.R.attr.state_focused},
+            {}
+        };
+        int[] colors = {0xFF0B191C, 0xFF0B191C, 0xFFF5F2E8};
+        return new ColorStateList(states, colors);
     }
 
     private TextView addText(int size, int color) {
@@ -1289,25 +1534,12 @@ public final class PlayerActivity extends Activity {
             }
             applyPlaybackState();
             reportTvState(true);
-            prefetchNext();
         });
         video.setOnCompletionListener(player -> {
             if (failed || currentId == null) {
                 return;
             }
             String completed = currentId;
-            if (playbackMode == MODE_REPEAT_ONE) {
-                ServerApi.PlaylistItem repeated = findItem(completed);
-                if (repeated != null) {
-                    repeated.position = 0;
-                }
-                reportPosition(completed, 0);
-                pendingSeek = 0;
-                video.seekTo(0);
-                applyPlaybackState();
-                showOverlay();
-                return;
-            }
             prepared = false;
             pendingSeek = -1;
             overlay.removeCallbacks(updateProgress);
@@ -1315,15 +1547,18 @@ public final class PlayerActivity extends Activity {
             ServerApi.PlaylistItem item = findItem(completed);
             if (item != null) {
                 item.position = 0;
+                item.played = true;
+                item.completedAt = System.currentTimeMillis();
+                cache.sync(playlist);
             }
             reportCompletion(completed, video.getDuration());
             reportPosition(completed, 0);
             refreshPlaylist();
-            handler.postDelayed(() -> {
-                if (foreground && completed != null && completed.equals(currentId)) {
-                    next(true);
-                }
-            }, 500);
+            currentId = null;
+            wantsPlayback = false;
+            cache.pin(null);
+            openKidsHome();
+            openPostWatchChallenge(completed, item);
         });
         video.setOnErrorListener((player, what, extra) -> {
             if (currentId == null) {
@@ -1334,8 +1569,14 @@ public final class PlayerActivity extends Activity {
             overlay.removeCallbacks(updateProgress);
             updateMediaSession();
             Log.e(TAG, "Playback error " + what + "/" + extra + " for " + currentId);
+            if (directPlayback) {
+                fallbackToServer();
+                return true;
+            }
             if (localPlayback) {
                 cache.remove(currentId);
+                fallbackToServer();
+                return true;
             }
             showCenter(getString(R.string.play_error, what, extra), false);
             showOverlay();
@@ -1344,8 +1585,13 @@ public final class PlayerActivity extends Activity {
     }
 
     private void togglePlayback() {
-        if (downloading || isDialogShowing()
+        if (downloading || isDialogShowing() || isPinShowing()
                 || SystemClock.uptimeMillis() < suppressPlaybackKeysUntil) {
+            return;
+        }
+        if (scheduleBlocked) {
+            if ("pairing".equals(scheduleBlockReason)) refreshPlaylist();
+            else extendSchedule();
             return;
         }
         if (failed || !prepared) {
@@ -1376,6 +1622,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private void applyPlaybackState() {
+        if (scheduleBlocked || home != null) wantsPlayback = false;
         overlay.removeCallbacks(updateProgress);
         if (prepared && foreground) {
             if (wantsPlayback) {
@@ -1491,39 +1738,14 @@ public final class PlayerActivity extends Activity {
     }
 
     private void next(boolean automatic) {
-        if (playlist.isEmpty()) {
-            if (!automatic) {
-                toast(R.string.empty);
-            }
-            return;
-        }
-        int index = currentId == null ? 0 : indexOf(currentId) + 1;
-        int playable = nextPlayableIndex(index);
-        if (playable >= 0) {
-            index = playable;
-        }
-        if (index >= playlist.size()) {
-            if (playbackMode == MODE_REPEAT_ALL) {
-                play(0);
-                return;
-            }
-            if (automatic) {
-                showWaiting();
-            } else {
-                toast(R.string.last_item);
-            }
-            return;
-        }
-        if (!automatic && currentId != null) {
-            reportSkip(currentId);
-        }
-        play(index);
+        if (!automatic && currentId != null && prepared) reportSkip(currentId);
+        openKidsHome();
     }
 
     private int nextPlayableIndex(int start) {
         for (int index = start; index < playlist.size(); index++) {
             ServerApi.PlaylistItem item = playlist.get(index);
-            if (!item.skipped && !prepareFailedIds.contains(item.id)) {
+            if (!item.played && !item.skipped && !prepareFailedIds.contains(item.id)) {
                 return index;
             }
         }
@@ -1566,24 +1788,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private void previous(boolean automatic) {
-        if (playlist.isEmpty()) {
-            if (!automatic) {
-                toast(R.string.empty);
-            }
-            return;
-        }
-        int index = currentId == null ? playlist.size() - 1 : indexOf(currentId) - 1;
-        if (index < 0) {
-            if (playbackMode == MODE_REPEAT_ALL) {
-                play(playlist.size() - 1);
-                return;
-            }
-            if (!automatic) {
-                toast(R.string.first_item);
-            }
-            return;
-        }
-        play(index);
+        openKidsHome();
     }
 
     private void handleCommand(String action, String id, long value, String deviceId) {
@@ -1623,10 +1828,6 @@ public final class PlayerActivity extends Activity {
                 break;
             case "playItem":
                 playItem(id);
-                break;
-            case "setMode":
-                setPlaybackMode((int) Math.max(MODE_SEQUENCE,
-                    Math.min(MODE_REPEAT_ALL, value)));
                 break;
             case "setSleepTimer":
                 setSleepTimer((int) Math.max(0, Math.min(180, value)));
@@ -1771,11 +1972,27 @@ public final class PlayerActivity extends Activity {
         showBadge(getString(R.string.ab_looping, formatTime(loopA), formatTime(loopB)));
     }
 
+    private void fallbackToServer() {
+        directPlayback = false;
+        final int generation = playGeneration;
+        handler.post(() -> {
+            if (foreground && generation == playGeneration && currentId != null && home == null)
+                play(indexOf(currentId), false);
+        });
+    }
+
     private void play(int index) {
+        play(index, true);
+    }
+
+    private void play(int index, boolean allowDirect) {
+        if (scheduleBlocked) return;
         if (index < 0 || index >= playlist.size()) {
             return;
         }
         ServerApi.PlaylistItem item = playlist.get(index);
+        closeHome();
+        focusedId = item.id;
         if (item.id.equals(currentId) && prepared) {
             wantsPlayback = true;
             applyPlaybackState();
@@ -1784,7 +2001,6 @@ public final class PlayerActivity extends Activity {
 
         reportProgress(true);
         currentId = item.id;
-        nextUpAnnouncedId = null;
         lastPlayedId = item.id;
         lastPlayedAddedAt = item.addedAt;
         clearLoop(false);
@@ -1802,32 +2018,29 @@ public final class PlayerActivity extends Activity {
         final int generation = ++playGeneration;
         loadSubtitles(item.id, generation);
         final ServerApi currentApi = api;
+        directPlayback = false;
         final VideoCache currentCache = cache;
         showCenter(R.string.download_waiting, true);
         renderOverlay();
-
-        File cached = currentCache.find(item.id);
-        if (cached != null) {
-            prepareCall = null;
-            prepareFailures = 0;
-            downloading = false;
-            startVideo(Uri.fromFile(cached));
-            return;
-        }
 
         prepareWorker.execute(() -> {
             if (generation != playGeneration || call.isCancelled()) {
                 return;
             }
-            boolean ready = false;
+            String address = null;
             String failure = null;
             for (int attempt = 0; attempt < 2; attempt++) {
                 if (call.isCancelled() || generation != playGeneration) {
                     return;
                 }
                 try {
-                    currentApi.prepare(item.id, call);
-                    ready = true;
+                    File hit = allowDirect ? currentCache.find(item.id) : null;
+                    // Even a local file needs a fresh schedule and parental approval check.
+                    address = currentApi.prepare(item.id, call, allowDirect && hit == null);
+                    if (hit != null && hit.isFile()) {
+                        address = Uri.fromFile(hit).toString();
+                        Log.i(TAG, "Playing cached video " + item.id);
+                    }
                     break;
                 } catch (ServerApi.ApiException error) {
                     failure = error.getMessage();
@@ -1845,7 +2058,7 @@ public final class PlayerActivity extends Activity {
                 }
                 SystemClock.sleep(PREPARE_RETRY_DELAY_MS);
             }
-            final boolean preparedOnServer = ready;
+            final String mediaAddress = address;
             final String failureMessage = failure;
             handler.post(() -> {
                 if (generation != playGeneration) {
@@ -1858,9 +2071,11 @@ public final class PlayerActivity extends Activity {
                 if (!foreground) {
                     return;
                 }
-                if (preparedOnServer) {
+                if (mediaAddress != null) {
                     prepareFailures = 0;
-                    startVideo(Uri.parse(currentApi.videoUrl(item.id)));
+                    directPlayback = mediaAddress.startsWith("https://")
+                        && !mediaAddress.equals(currentApi.videoUrl(item.id));
+                    startVideo(Uri.parse(mediaAddress));
                 } else {
                     handlePrepareFailure(item, failureMessage);
                 }
@@ -1895,63 +2110,29 @@ public final class PlayerActivity extends Activity {
         hideCenter();
         localPlayback = "file".equals(uri.getScheme());
         try {
-            video.setVideoURI(uri);
+            java.util.Map<String,String> headers = new java.util.HashMap<>();
+            headers.put("X-Device-Id", deviceId());
+            headers.put("X-Device-Key", api.deviceKey);
+            video.setVideoURI(uri, directPlayback || localPlayback ? null : headers);
             renderOverlay();
         } catch (RuntimeException error) {
             failed = true;
-            Log.e(TAG, "Could not open " + uri, error);
+            if (directPlayback) {
+                fallbackToServer();
+                return;
+            }
+            Log.e(TAG, "Could not open media for " + currentId);
             showCenter(R.string.failed, false);
             renderOverlay();
         }
     }
 
     private void cancelCurrentWork() {
-        cancelDownload();
+        downloading = false;
         if (prepareCall != null) {
             prepareCall.cancel();
             prepareCall = null;
         }
-    }
-
-    private void cancelDownload() {
-        if (downloadCancellation != null) {
-            downloadCancellation.cancel();
-            downloadCancellation = null;
-        }
-        downloading = false;
-    }
-
-    private void prefetchNext() {
-        if (!prepared || currentId == null || api == null) {
-            return;
-        }
-        int index = indexOf(currentId);
-        if (index < 0 || index + 1 >= playlist.size()) {
-            return;
-        }
-        ServerApi.PlaylistItem next = playlist.get(index + 1);
-        if (next.skipped || prepareFailedIds.contains(next.id)
-                || cache.find(next.id) != null) {
-            return;
-        }
-        final String id = next.id;
-        final String address;
-        try {
-            address = api.videoUrl(id);
-        } catch (IllegalArgumentException error) {
-            return;
-        }
-        final int generation = playGeneration;
-        handler.postDelayed(() -> {
-            if (!foreground || generation != playGeneration || !prepared) {
-                return;
-            }
-            final CancelFlag cancel = new CancelFlag();
-            downloadCancellation = cancel;
-            final VideoCache currentCache = cache;
-            downloadWorker.execute(() ->
-                currentCache.download(id, address, cancel, null));
-        }, PREFETCH_DELAY_MS);
     }
 
     private void refreshPlaylist() {
@@ -1961,7 +2142,7 @@ public final class PlayerActivity extends Activity {
         }
         refreshing = true;
         final int request = ++refreshGeneration;
-        if (currentId == null && !downloading) {
+        if (currentId == null && !downloading && home == null && !scheduleBlocked) {
             showCenter(R.string.connecting, true);
         }
         final ServerApi currentApi = api;
@@ -1984,6 +2165,21 @@ public final class PlayerActivity extends Activity {
                         return;
                     }
                     serverError = true;
+                    if (scheduleBlocked) {
+                        showCenter(scheduleMessage(), false);
+                        return;
+                    }
+                    if (dailyGoalPause && dailyGoalMinutes > 0) {
+                        wantsPlayback = false;
+                        applyPlaybackState();
+                        closeHome();
+                        cancelCurrentWork();
+                        video.stopPlayback();
+                        prepared = false;
+                        currentId = null;
+                        playlist.clear();
+                        homePending = true;
+                    }
                     renderOverlay();
                     if (currentId == null) {
                         showCenter(R.string.server_unreachable, false);
@@ -2005,31 +2201,61 @@ public final class PlayerActivity extends Activity {
                     return;
                 }
                 serverError = false;
+                if (data.blocked) {
+                    closeHome();
+                    homePending = true;
+                    wantsPlayback = false;
+                    reportProgress(true, true);
+                    overlay.setVisibility(View.GONE);
+                    scheduleBlocked = true;
+                    scheduleBlockReason = data.blockReason;
+                    scheduleNextAllowedAt = data.scheduleNextAllowedAt;
+                    cancelCurrentWork();
+                    prepared = false;
+                    video.stopPlayback();
+                    currentId = null;
+                    playlist.clear();
+                    handler.removeCallbacks(scheduleRecheck);
+                    handler.postDelayed(scheduleRecheck, 10000);
+                    showCenter(scheduleMessage(), false);
+                    renderOverlay();
+                    reportTvState(true);
+                    return;
+                }
+                scheduleBlocked = false;
+                handler.removeCallbacks(scheduleRecheck);
                 playlist.clear();
                 playlist.addAll(data.items);
-                defaultKeywords.clear();
-                defaultKeywords.addAll(data.defaultKeywords);
-                final Set<String> cachedIds = new HashSet<>();
-                for (ServerApi.PlaylistItem item : playlist) {
-                    cachedIds.add(item.id);
+                emptyLibrary = data.emptyLibrary;
+                cache.sync(playlist);
+                downloadWorker.execute(cache::removeIncomplete);
+                fillCache();
+                long day = dayStartMillis();
+                if (dailyGoalDayStart != day) {
+                    dailyGoalDayStart = day;
+                    dailyGoalNotified = false;
+                    todayWatchMs = 0;
                 }
-                final String keepId = currentId;
-                final VideoCache currentCache = cache;
-                if (currentCache != null) {
-                    downloadWorker.execute(() -> currentCache.retain(cachedIds, keepId));
-                }
-                todayWatchMs = data.todayWatchMs;
+                todayWatchMs = Math.max(Math.max(todayWatchMs, usedToday()), data.todayWatchMs + pendingWatchMs);
                 dailyGoalMinutes = data.dailyGoalMinutes;
                 dailyGoalPause = data.dailyGoalPause;
+                if (data.scheduleAdvisory && !scheduleAdvisoryShown) {
+                    scheduleAdvisoryShown = true;
+                    showBadge(getString(R.string.schedule_advisory));
+                }
                 boolean currentGone = currentId != null && indexOf(currentId) < 0;
                 if (currentGone) {
                     cancelCurrentWork();
                     prepared = false;
                     video.stopPlayback();
                     currentId = null;
-                    playNextNew();
+                    openKidsHome();
+                } else if (home != null) {
+                    if (!homeSnapshot.equals(homeSignature())) openKidsHome();
                 } else if (currentId == null && !downloading) {
-                    playNextNew();
+                    homePending = false;
+                    hideCenter();
+                    openKidsHome();
                 } else {
                     renderOverlay();
                 }
@@ -2083,6 +2309,10 @@ public final class PlayerActivity extends Activity {
     }
 
     private void showWaiting() {
+        if (scheduleBlocked) {
+            showCenter(scheduleMessage(), false);
+            return;
+        }
         prepared = false;
         failed = false;
         currentId = null;
@@ -2095,7 +2325,64 @@ public final class PlayerActivity extends Activity {
         }
     }
 
+    private CharSequence scheduleMessage() {
+        if ("pairing".equals(scheduleBlockReason)) return "等待家长配对   " + pairingCode();
+        if ("daily_limit".equals(scheduleBlockReason)) return "今天的观看时间用完了，按确认键申请加时";
+        String base;
+        if ("bedtime".equals(scheduleBlockReason)) {
+            base = getString(R.string.schedule_bedtime);
+        } else {
+            String next = scheduleNextAllowedAt > 0
+                ? android.text.format.DateFormat
+                    .format("HH:mm", scheduleNextAllowedAt).toString()
+                : "";
+            base = getString(R.string.schedule_blocked, next);
+        }
+        String hint = "按确认键向家长申请加时";
+        SpannableString text = new SpannableString(base + "\n" + hint);
+        text.setSpan(new RelativeSizeSpan(0.72f), base.length(), text.length(),
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        text.setSpan(new ForegroundColorSpan(0xFFAFC2BA), base.length(), text.length(),
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return text;
+    }
+
+    private void extendSchedule() {
+        if (api == null) {
+            return;
+        }
+        showCenter(R.string.schedule_unlocking, true);
+        final ServerApi currentApi = api;
+        final int generation = serverGeneration;
+        apiWorker.execute(() -> {
+            boolean unlocked = false;
+            try {
+                unlocked = currentApi.requestTime();
+            } catch (IOException error) {
+                unlocked = false;
+            }
+            final boolean result = unlocked;
+            handler.post(() -> {
+                if (!foreground || generation != serverGeneration) {
+                    return;
+                }
+                if (!result) {
+                    showCenter(scheduleMessage(), false);
+                    toast(R.string.schedule_unlock_failed);
+                    return;
+                }
+                homePending = true;
+                toast("已发送给家长");
+                refreshPlaylist();
+            });
+        });
+    }
+
     private void requestRecommendation(String reason, boolean force) {
+        if (scheduleBlocked) {
+            showCenter(scheduleMessage(), false);
+            return;
+        }
         if (recommendInFlight) {
             if (force) {
                 toast(R.string.recommend_busy);
@@ -2185,6 +2472,10 @@ public final class PlayerActivity extends Activity {
     }
 
     private void reportProgress(boolean force) {
+        reportProgress(force, false);
+    }
+
+    private void reportProgress(boolean force, boolean limitStop) {
         if (!prepared || currentId == null || video == null) {
             return;
         }
@@ -2202,13 +2493,25 @@ public final class PlayerActivity extends Activity {
         }
         long delta = now - lastWatchAt;
         lastWatchAt = now;
-        if (wantsPlayback && foreground && delta > 0 && delta <= 2000) {
+        if (wantsPlayback && foreground && video.isPlaying() && position != lastPositionMs
+                && delta > 0 && delta <= 2000) {
             pendingWatchMs = Math.min(60000, pendingWatchMs + delta);
+            todayWatchMs += delta;
+            continuousWatchMs += delta;
+            if (continuousWatchMs >= EYE_BREAK_INTERVAL_MS) {
+                continuousWatchMs = 0L;
+                triggerEyeBreak();
+            }
+        }
+        lastPositionMs = position;
+        if (!force) {
+            checkDailyGoal();
+            if (!prepared) return;
         }
         if (!force && now - lastProgressAt < PROGRESS_INTERVAL_MS) {
             return;
         }
-        if (progressInFlight) {
+        if (progressInFlight > 0 && !force) {
             return;
         }
         lastProgressAt = now;
@@ -2216,23 +2519,31 @@ public final class PlayerActivity extends Activity {
         final int reported = position;
         final long duration = Math.max(0, video.getDuration());
         final long watchMs = Math.min(60000, pendingWatchMs);
+        if (dailyGoalPause && watchMs > 0 && dailyGoalDayStart == dayStartMillis()) {
+            String key = budgetKey();
+            prefs.edit().putLong(key+".day", dailyGoalDayStart).putLong(key, todayWatchMs).apply();
+        }
         pendingWatchMs = 0;
         final ServerApi currentApi = api;
-        progressInFlight = true;
+        progressInFlight++;
         apiWorker.execute(() -> {
             boolean counted = false;
+            String eventId = UUID.randomUUID().toString();
             try {
-                currentApi.reportProgress(id, reported, duration, watchMs);
+                try {
+                    currentApi.reportProgress(id, reported, duration, watchMs, limitStop, eventId);
+                } catch (IOException retry) {
+                    currentApi.reportProgress(id, reported, duration, watchMs, limitStop, eventId);
+                }
                 counted = true;
             } catch (IOException error) {
                 Log.w(TAG, "Progress report failed: " + error.getMessage());
-                pendingWatchMs = Math.min(60000, pendingWatchMs + watchMs);
             }
             final boolean success = counted;
             handler.post(() -> {
-                progressInFlight = false;
+                progressInFlight--;
+                if (!success) pendingWatchMs = Math.min(60000, pendingWatchMs + watchMs);
                 if (success && watchMs > 0) {
-                    todayWatchMs += watchMs;
                     checkDailyGoal();
                 }
             });
@@ -2296,7 +2607,7 @@ public final class PlayerActivity extends Activity {
             try {
                 currentApi.reportTvState(reportedId, reportedPosition,
                     reportedDuration, reportedPlaying, reportedTitle,
-                    playbackMode, sleepRemainingSeconds(), reportedDeviceName,
+                    sleepRemainingSeconds(), reportedDeviceName,
                     reportedDeviceModel, reportedAppVersion);
             } catch (IOException error) {
                 // The remote page shows the TV offline until the next report.
@@ -2314,8 +2625,7 @@ public final class PlayerActivity extends Activity {
     private void renderOverlay() {
         ServerApi.PlaylistItem item = currentItem();
         if (item != null) {
-            title.setText(item.title);
-            detail.setText(detailText(item));
+            title.setText(KidsHome.shortTitle(item.title));
         } else {
             title.setText(R.string.app_name);
             detail.setText("");
@@ -2323,75 +2633,15 @@ public final class PlayerActivity extends Activity {
         status.setText(statusText());
         hint.setText(failed ? R.string.retry
             : serverError ? R.string.server_unreachable : R.string.controls);
-        renderNextUp();
         updateMediaSession();
         reportTvState(false);
     }
 
-    private ServerApi.PlaylistItem nextItem() {
-        int index = currentId == null ? -1 : indexOf(currentId);
-        if (index < 0 || index + 1 >= playlist.size()) {
-            return null;
-        }
-        return playlist.get(index + 1);
-    }
-
-    private void renderNextUp() {
-        ServerApi.PlaylistItem next = nextItem();
-        if (nextUpCard == null) {
-            return;
-        }
-        if (next == null) {
-            nextUpCard.setVisibility(View.GONE);
-            return;
-        }
-        nextUpCard.setVisibility(View.VISIBLE);
-        nextUpTitle.setText(next.title);
-        boolean recommended = next.recommended();
-        long remaining = prepared && video.getDuration() > 0
-            ? video.getDuration() - video.getCurrentPosition() : -1;
-        if (remaining >= 0 && remaining <= NEXT_UP_WINDOW_MS
-                && video.getDuration() > NEXT_UP_WINDOW_MS) {
-            int seconds = Math.max(1, (int) ((remaining + 999) / 1000));
-            nextUpLabel.setText(recommended
-                ? getString(R.string.next_up_smart_in, seconds)
-                : getString(R.string.next_up_in, seconds));
-        } else {
-            nextUpLabel.setText(recommended
-                ? R.string.next_up_smart : R.string.next_up);
-        }
-        if (recommended) {
-            String reason = next.verdictReason == null || next.verdictReason.isEmpty()
-                ? getString(R.string.smart_default_reason) : next.verdictReason;
-            nextUpMeta.setText(reason);
-            nextUpMeta.setVisibility(View.VISIBLE);
-        } else {
-            nextUpMeta.setVisibility(View.GONE);
-        }
-        loadCover(nextUpCover, next.cover);
-    }
-
-    private void maybeAnnounceNext() {
-        if (!prepared || !wantsPlayback || currentId == null || nextUpCard == null
-                || video.getDuration() <= NEXT_UP_MIN_DURATION_MS) {
-            return;
-        }
-        if (currentId.equals(nextUpAnnouncedId)) {
-            return;
-        }
-        long remaining = video.getDuration() - video.getCurrentPosition();
-        if (remaining < 0 || remaining > NEXT_UP_WINDOW_MS || nextItem() == null) {
-            return;
-        }
-        nextUpAnnouncedId = currentId;
-        showOverlay();
-        overlay.removeCallbacks(hideOverlay);
-        overlay.postDelayed(hideOverlay, NEXT_UP_OVERLAY_MS);
-    }
-
     private String statusText() {
         String label;
-        if (failed) {
+        if (scheduleBlocked) {
+            label = getString(R.string.schedule_status);
+        } else if (failed) {
             label = getString(R.string.failed);
         } else if (downloading) {
             label = getString(R.string.preparing);
@@ -2410,9 +2660,6 @@ public final class PlayerActivity extends Activity {
         }
         if (Math.abs(playbackSpeed - 1f) > 0.01f) {
             label += " · " + String.format(Locale.US, "%.2fx", playbackSpeed);
-        }
-        if (playbackMode != MODE_SEQUENCE) {
-            label += " · " + modeLabel();
         }
         long sleepRemaining = sleepRemainingSeconds();
         if (sleepRemaining > 0) {
@@ -2444,7 +2691,7 @@ public final class PlayerActivity extends Activity {
             text.append(" · ").append(getString(R.string.today_goal,
                 (int) (todayWatchMs / 60000), dailyGoalMinutes));
         }
-        return text.toString();
+        return item.withProvider(text.toString());
     }
 
     private ServerApi.PlaylistItem currentItem() {
@@ -2483,8 +2730,287 @@ public final class PlayerActivity extends Activity {
         center.setVisibility(View.GONE);
     }
 
+    private void closeHome() {
+        if (home == null) return;
+        home.remember();
+        homeLayer.removeView(home);
+        home = null;
+    }
+
+    private String homeSignature() {
+        StringBuilder key = new StringBuilder().append(dailyGoalMinutes).append(dailyGoalPause)
+            .append(todayWatchMs / 60000).append(emptyLibrary);
+        for (ServerApi.PlaylistItem item : playlist) {
+            key.append('|').append(item.id).append(item.feedback).append(item.position).append(item.title)
+                .append(item.topic).append(item.played).append(item.featured).append(item.cover)
+                .append(item.channelKey).append(item.seriesKey);
+        }
+        return key.toString();
+    }
+
+    private void openKidsHome() {
+        if (scheduleBlocked) return;
+        if (!prepared && currentId != null) {
+            ++playGeneration;
+            cancelCurrentWork();
+            video.stopPlayback();
+            currentId = null;
+            wantsPlayback = false;
+        }
+        if (prepared) {
+            reportProgress(true);
+            if (wantsPlayback) mediaPause();
+        }
+        View focus = home == null ? null : home.findFocus();
+        if (focus != null && focus.getTag() instanceof String) focusedId = (String) focus.getTag();
+        closeHome();
+        hideCenter();
+        overlay.setVisibility(View.GONE);
+        long remaining = Math.max(0, dailyGoalMinutes * 60000L - todayWatchMs);
+        String time = dailyGoalPause && dailyGoalMinutes > 0
+            ? "还可看 " + ((remaining + 59999) / 60000) + " 分钟"
+            : "今天已看 " + todayWatchMs / 60000 + " 分钟";
+        List<ServerApi.PlaylistItem> list = new ArrayList<>(playlist);
+        homeSnapshot = homeSignature();
+        java.util.Collections.sort(list, (a,b) -> Boolean.compare(b.position > 0, a.position > 0));
+        boolean modern = prefs.getBoolean("homeV2",true);
+        home = new KidsHome(this, list, time, focusedId, homePosition, modern, emptyLibrary, new KidsHome.Actions() {
+            public void cover(ImageView view, String address) { loadCover(view, address); }
+            public void select(String id) {
+                ServerApi.PlaylistItem item = findItem(id);
+                if (item == null) return;
+                if (item.seriesKey.isEmpty() || modern && item.position > 0) {
+                    confirmAndPlay(item);
+                } else {
+                    browseItems(item.seriesKey, "series");
+                }
+            }
+            public void channels() { browseChannels(); }
+            public void passport() { openPassport(); }
+            public void browse(boolean favorites) {
+                if (favorites) browseItems("我的收藏", "like");
+                else {
+                    java.util.Set<String> names = new java.util.LinkedHashSet<>();
+                    for (ServerApi.PlaylistItem item : playlist) names.add(item.topic);
+                    String[] labels = names.toArray(new String[0]);
+                    showTracked(new AlertDialog.Builder(PlayerActivity.this).setTitle("探索专题")
+                        .setItems(labels, (d,i) -> browseItems(labels[i], "topic")).create(), null);
+                }
+            }
+            public void feedback(String id) { rateItem(id); }
+            public void topic(String name) { browseItems(name,"topic"); }
+            public void menu() { openMenu(); }
+        });
+        home.setClickable(true);
+        homeLayer.addView(home, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void confirmAndPlay(ServerApi.PlaylistItem item) {
+        if (item == null) return;
+        long remaining = Math.max(0, dailyGoalMinutes * 60000L - todayWatchMs);
+        long itemLeft = item.duration > 0 ? Math.max(0, item.duration * 1000L - item.position) : 0;
+        if (dailyGoalPause && dailyGoalMinutes > 0 && remaining > 0 && itemLeft > remaining + 60000L) {
+            long remMin = Math.max(1, (remaining + 59999) / 60000);
+            long vidMin = Math.max(1, (itemLeft + 59999) / 60000);
+            showTracked(new AlertDialog.Builder(this)
+                .setTitle("时间小约定")
+                .setMessage("这集还需要大约 " + vidMin + " 分钟，今天还能看 " + remMin
+                    + " 分钟。到点会自动帮你记好进度，明天接着看。要开始看这集吗？")
+                .setPositiveButton("好的，开始看", (d, w) -> play(indexOf(item.id)))
+                .setNegativeButton("换一集短一点的", null)
+                .create(), null);
+            return;
+        }
+        play(indexOf(item.id));
+    }
+
+    private void openPassport() {
+        final ServerApi currentApi = api;
+        if (currentApi == null) return;
+        apiWorker.execute(() -> {
+            org.json.JSONObject data = null;
+            try {
+                data = currentApi.fetchPassport();
+            } catch (IOException ignored) {
+            }
+            final org.json.JSONObject passport = data;
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                showTracked(PassportDialog.build(PlayerActivity.this, passport, null), null);
+            });
+        });
+    }
+
+    private void triggerEyeBreak() {
+        runOnUiThread(() -> {
+            if (isFinishing() || !prepared) return;
+            final boolean wasPlaying = wantsPlayback;
+            if (wasPlaying) mediaPause();
+            showTracked(EyeBreakDialog.build(PlayerActivity.this, 90, () -> {
+                if (wasPlaying && prepared && !scheduleBlocked) mediaPlay();
+            }), null);
+        });
+    }
+
+    private void openPostWatchChallenge(String completedId, ServerApi.PlaylistItem item) {
+        final Runnable showFinishedMenu = () -> {
+            if (isFinishing()) return;
+            String next = nextEpisode(item);
+            String[] options = next == null ? new String[]{"今天看到这里", "回到选片"}
+                : new String[]{"今天看到这里", "回到选片", "播放下一集 · " + KidsHome.shortTitle(findItem(next).title)};
+            showTracked(new AlertDialog.Builder(PlayerActivity.this).setTitle("这一集看完了")
+                .setItems(options, (d, i) -> {
+                    if (i == 0) exitToTvHomeSilently();
+                    if (i == 2 && next != null && next.equals(nextEpisode(item))) play(indexOf(next));
+                }).create(), null);
+        };
+        final ServerApi currentApi = api;
+        if (currentApi == null || completedId == null) {
+            showFinishedMenu.run();
+            return;
+        }
+        apiWorker.execute(() -> {
+            org.json.JSONObject challenge = null;
+            try {
+                challenge = currentApi.fetchChallenge(completedId);
+            } catch (IOException ignored) {
+            }
+            final org.json.JSONObject loaded = challenge;
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                if (loaded == null) {
+                    showFinishedMenu.run();
+                    return;
+                }
+                showTracked(ChallengeDialog.build(PlayerActivity.this, loaded, new ChallengeDialog.Listener() {
+                    @Override
+                    public void onSubmit(int selectedIndex, ChallengeDialog.ResultCallback cb) {
+                        apiWorker.execute(() -> {
+                            boolean correct = selectedIndex == loaded.optInt("answerIndex", 0);
+                            int stars = 0;
+                            String exp = loaded.optString("explanation", "");
+                            String tip = loaded.optString("actionTip", "");
+                            try {
+                                org.json.JSONObject res = currentApi.answerChallenge(completedId, selectedIndex);
+                                correct = res.optBoolean("correct", correct);
+                                stars = res.optInt("starsAwarded", 0);
+                                org.json.JSONObject ch = res.optJSONObject("challenge");
+                                if (ch != null) {
+                                    exp = ch.optString("explanation", exp);
+                                    tip = ch.optString("actionTip", tip);
+                                }
+                            } catch (IOException ignored) {
+                            }
+                            final boolean fCorrect = correct;
+                            final int fStars = stars;
+                            final String fExp = exp;
+                            final String fTip = tip;
+                            runOnUiThread(() -> cb.onResult(fCorrect, fStars, fExp, fTip));
+                        });
+                    }
+
+                    @Override
+                    public void onDone() {
+                        showFinishedMenu.run();
+                    }
+                }), null);
+            });
+        });
+    }
+
+    private String nextEpisode(ServerApi.PlaylistItem item) {
+        if (item == null || item.episode <= 0 || item.seriesKey.isEmpty()) return null;
+        String next = null;
+        for (ServerApi.PlaylistItem entry : playlist) {
+            if (item.seriesKey.equals(entry.seriesKey) && entry.episode == item.episode + 1) {
+                if (next != null) return null;
+                next = entry.id;
+            }
+        }
+        return next;
+    }
+
+    private void browseChannels() {
+        Map<String,String> channels = new java.util.LinkedHashMap<>();
+        for (ServerApi.PlaylistItem item : playlist) {
+            if (!item.channelKey.isEmpty()) channels.put(item.channelKey,
+                item.withProvider(item.author.isEmpty() ? item.topic : item.author));
+        }
+        List<String> keys = new ArrayList<>(channels.keySet());
+        showTracked(new AlertDialog.Builder(this).setTitle("频道")
+            .setItems(channels.values().toArray(new String[0]), (d,i) ->
+                browseItems(keys.get(i),"channel")).create(), null);
+    }
+
+    private void browseItems(String text, String mode) {
+        List<ServerApi.PlaylistItem> matches = new ArrayList<>();
+        Set<String> series = new HashSet<>();
+        boolean channel = "channel".equals(mode);
+        for (ServerApi.PlaylistItem item : playlist) {
+            boolean show = "like".equals(mode) ? "like".equals(item.feedback)
+                : "series".equals(mode) ? text.equals(item.seriesKey)
+                : channel ? text.equals(item.channelKey) && (item.seriesKey.isEmpty() || series.add(item.seriesKey))
+                : "topic".equals(mode) ? text.equals(item.topic)
+                : item.title.toLowerCase(java.util.Locale.ROOT).contains(text.toLowerCase(java.util.Locale.ROOT));
+            if (show) matches.add(item);
+        }
+        if (matches.isEmpty()) {
+            Toast.makeText(this, "like".equals(mode) ? "还没有收藏" : "暂时没有相关节目", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean episodes = "series".equals(mode);
+        if (episodes && matches.size() == 1) {
+            confirmAndPlay(matches.get(0));
+            return;
+        }
+        if (episodes) java.util.Collections.sort(matches, (a,b) -> Integer.compare(
+            a.episode > 0 ? a.episode : Integer.MAX_VALUE, b.episode > 0 ? b.episode : Integer.MAX_VALUE));
+        String[] labels = new String[matches.size()];
+        String page = mode + ":" + text;
+        int selected = 0;
+        for (int i=0; i<labels.length; i++) {
+            ServerApi.PlaylistItem item = matches.get(i);
+            if (item.id.equals(listSelection.get(page))) selected = i;
+            labels[i] = channel && !item.seriesKey.isEmpty() ? "选集 · " + item.series
+                : KidsHome.shortTitle(item.title);
+        }
+        String title = channel ? matches.get(0).author : episodes ? matches.get(0).series : text;
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title + " · " + matches.size())
+            .setItems(labels, (d,i) -> {
+                ServerApi.PlaylistItem item = matches.get(i);
+                listSelection.put(page,item.id);
+                if (channel && !item.seriesKey.isEmpty()) browseItems(item.seriesKey,"series");
+                else confirmAndPlay(item);
+            }).create();
+        showTracked(dialog, null);
+        dialog.getListView().setSelection(selected);
+    }
+
+    private void rateItem(String id) {
+        ServerApi.PlaylistItem item = findItem(id);
+        if (item == null) return;
+        String[] values = {"like","hard","skip","clear"};
+        String[] labels = {"喜欢并收藏","太难了","不感兴趣","清除反馈和收藏"};
+        showTracked(new AlertDialog.Builder(this).setTitle(KidsHome.shortTitle(item.title))
+            .setItems(labels, (d,i) -> {
+                ServerApi service = api;
+                apiWorker.execute(() -> {
+                    try {
+                        service.feedback(id, values[i]);
+                        handler.post(() -> {
+                            Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();
+                            refreshPlaylist();
+                        });
+                    } catch (IOException error) {
+                        handler.post(() -> toast(R.string.server_unreachable));
+                    }
+                });
+            }).create(), null);
+    }
+
     private void openMenu() {
         String[] labels = {
+            getString(R.string.home),
             getString(R.string.search),
             getString(R.string.queue),
             getString(R.string.cover_wall),
@@ -2493,7 +3019,9 @@ public final class PlayerActivity extends Activity {
             getString(R.string.playback_settings),
             getString(R.string.reload_queue),
             getString(R.string.recommend_now),
-            getString(R.string.parent_settings)
+            getString(R.string.parent_settings),
+            "收藏与反馈",
+            prefs.getBoolean("homeV2",true) ? "切换到经典首页" : "切换到新版首页"
         };
         menuDialog = new AlertDialog.Builder(this)
             .setTitle(R.string.menu_title)
@@ -2501,15 +3029,22 @@ public final class PlayerActivity extends Activity {
                 dialog.dismiss();
                 handler.post(() -> {
                     switch (which) {
-                        case 0: openSearch(); break;
-                        case 1: openQueue(); break;
-                        case 2: openCoverWall(); break;
-                        case 3: openHistory(); break;
-                        case 4: openReport(); break;
-                        case 5: openPlaybackSettings(); break;
-                        case 6: refreshPlaylist(); break;
-                        case 7: requestRecommendation("manual", true); break;
-                        case 8: openParentGate(); break;
+                        case 0: openKidsHome(); break;
+                        case 1: openSearch(); break;
+                        case 2: openQueue(); break;
+                        case 3: openCoverWall(); break;
+                        case 4: openHistory(); break;
+                        case 5: openReport(); break;
+                        case 6: openPlaybackSettings(); break;
+                        case 7: refreshPlaylist(); break;
+                        case 8: requestRecommendation("manual", true); break;
+                        case 9: openParentGate(); break;
+                        case 10: rateItem(currentId != null ? currentId :
+                            playlist.isEmpty() ? null : playlist.get(0).id); break;
+                        case 11:
+                            prefs.edit().putBoolean("homeV2",!prefs.getBoolean("homeV2",true)).apply();
+                            openKidsHome();
+                            break;
                         default: break;
                     }
                 });
@@ -2524,39 +3059,101 @@ public final class PlayerActivity extends Activity {
     }
 
     private void askParentPin(Runnable action) {
-        EditText input = new EditText(this);
-        input.setInputType(InputType.TYPE_CLASS_NUMBER
-            | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        input.setHint(R.string.parent_pin_hint);
-        input.setSingleLine(true);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle(R.string.parent_settings)
-            .setMessage(R.string.parent_pin_message)
-            .setView(input)
-            .setPositiveButton(R.string.confirm, null)
-            .setNegativeButton(R.string.cancel, null)
-            .create();
-        dialog.setOnShowListener(ignored -> {
-            input.requestFocus();
-            dialog.getButton(DialogInterface.BUTTON_POSITIVE)
-                .setOnClickListener(view -> {
-                    if (parentPinMatches(input.getText().toString())) {
-                        dialog.dismiss();
-                        action.run();
-                    } else {
-                        input.setError(getString(R.string.parent_pin_wrong));
-                    }
-                });
-        });
-        showTracked(dialog, null);
+        if (pinOverlay == null) {
+            action.run();
+            return;
+        }
+        pinEntry.setLength(0);
+        pinAction = action;
+        renderPinEntry();
+        pinError.setVisibility(View.GONE);
+        pinOverlay.setVisibility(View.VISIBLE);
+        homeLayer.setDescendantFocusability(FrameLayout.FOCUS_BLOCK_DESCENDANTS);
+        if (pinFirstKey != null) {
+            pinFirstKey.requestFocus();
+        }
     }
 
-    private boolean parentPinMatches(String value) {
+    private boolean isPinShowing() {
+        return pinOverlay != null && pinOverlay.getVisibility() == View.VISIBLE;
+    }
+
+    private String parentPinValue() {
         String pin = prefs.getString(PARENT_PIN, DEFAULT_PARENT_PIN);
         if (pin == null || pin.isEmpty()) {
             pin = DEFAULT_PARENT_PIN;
         }
-        return pin.equals(value == null ? "" : value.trim());
+        return pin;
+    }
+
+    private void renderPinEntry() {
+        int total = Math.max(4, Math.min(8, parentPinValue().length()));
+        StringBuilder dots = new StringBuilder();
+        for (int i = 0; i < total; i++) {
+            if (i > 0) {
+                dots.append(' ');
+            }
+            dots.append(i < pinEntry.length() ? '●' : '○');
+        }
+        pinDots.setText(dots);
+    }
+
+    private void appendPinDigit(int digit) {
+        if (pinEntry.length() >= 8) {
+            return;
+        }
+        pinError.setVisibility(View.GONE);
+        pinEntry.append(digit);
+        renderPinEntry();
+        if (pinEntry.length() >= parentPinValue().length()) {
+            submitPinEntry();
+        }
+    }
+
+    private void submitPinEntry() {
+        if (pinEntry.length() == 0) {
+            pinError.setText(R.string.pin_empty);
+            pinError.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (!parentPinMatches(pinEntry.toString())) {
+            pinEntry.setLength(0);
+            renderPinEntry();
+            pinError.setText(R.string.parent_pin_wrong);
+            pinError.setVisibility(View.VISIBLE);
+            return;
+        }
+        Runnable action = pinAction;
+        hidePinPad();
+        if (action != null) {
+            action.run();
+        }
+    }
+
+    private void hidePinPad() {
+        pinEntry.setLength(0);
+        pinAction = null;
+        if (pinOverlay != null) {
+            homeLayer.setDescendantFocusability(FrameLayout.FOCUS_BEFORE_DESCENDANTS);
+            pinOverlay.setVisibility(View.GONE);
+        }
+        if (pinError != null) {
+            pinError.setVisibility(View.GONE);
+        }
+    }
+
+    private int pinDigitForKey(int keyCode) {
+        if (keyCode >= KeyEvent.KEYCODE_0 && keyCode <= KeyEvent.KEYCODE_9) {
+            return keyCode - KeyEvent.KEYCODE_0;
+        }
+        if (keyCode >= KeyEvent.KEYCODE_NUMPAD_0 && keyCode <= KeyEvent.KEYCODE_NUMPAD_9) {
+            return keyCode - KeyEvent.KEYCODE_NUMPAD_0;
+        }
+        return -1;
+    }
+
+    private boolean parentPinMatches(String value) {
+        return parentPinValue().equals(value == null ? "" : value.trim());
     }
 
     void runWithParentAccess(Runnable action) {
@@ -2571,7 +3168,8 @@ public final class PlayerActivity extends Activity {
             getString(R.string.update_check),
             getString(R.string.remove_current),
             getString(R.string.crash_log),
-            getString(R.string.parent_change_pin)
+            getString(R.string.parent_change_pin),
+            toggleLabel(R.string.parent_search_pin, SEARCH_PIN_REQUIRED, true)
         };
         showTracked(new AlertDialog.Builder(this)
             .setTitle(R.string.parent_settings)
@@ -2586,12 +3184,27 @@ public final class PlayerActivity extends Activity {
                         case 4: confirmRemoveCurrent(); break;
                         case 5: openCrashLog(); break;
                         case 6: openChangeParentPin(); break;
+                        case 7: togglePreference(R.string.parent_search_pin,
+                            SEARCH_PIN_REQUIRED, true); break;
                         default: break;
                     }
                 });
             })
             .setNegativeButton(R.string.cancel, null)
             .create(), null);
+    }
+
+    private String toggleLabel(int label, String key, boolean fallback) {
+        boolean on = prefs.getBoolean(key, fallback);
+        return getString(R.string.parent_toggle, getString(label),
+            getString(on ? R.string.setting_on : R.string.setting_off));
+    }
+
+    private void togglePreference(int label, String key, boolean fallback) {
+        boolean next = !prefs.getBoolean(key, fallback);
+        prefs.edit().putBoolean(key, next).apply();
+        toast(getString(R.string.parent_toggle, getString(label),
+            getString(next ? R.string.setting_on : R.string.setting_off)));
     }
 
     private void confirmExitToTvHome() {
@@ -2797,13 +3410,120 @@ public final class PlayerActivity extends Activity {
         return enabled != null && enabled.contains(component);
     }
 
+    private VideoCache createCache() {
+        return new VideoCache(new File(getNoBackupFilesDir(), "videos"),
+            prefs.getInt("cacheGB", 5) * VideoCache.GB, api.base(), deviceId(), api.deviceKey);
+    }
+
+    private boolean unmetered() {
+        android.net.ConnectivityManager network =
+            (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        return network != null && network.getActiveNetwork() != null && !network.isActiveNetworkMetered();
+    }
+
+    private void fillCache() {
+        if (filling || !foreground || scheduleBlocked || playlist.isEmpty() || !unmetered()) return;
+        VideoCache store = cache;
+        ServerApi service = api;
+        List<ServerApi.PlaylistItem> items = new ArrayList<>(playlist);
+        String playing = currentId;
+        filling = true;
+        downloadWorker.execute(() -> {
+            String selected = null;
+            boolean success = false;
+            try {
+                if (store.stats().bytes >= store.limit * 95 / 100) return;
+                List<ServerApi.PlaylistItem> queue = new ArrayList<>();
+                Map<String,List<ServerApi.PlaylistItem>> channels = new java.util.LinkedHashMap<>();
+                for (String source : new String[]{"bilibili","youtube","douyin"})
+                    channels.put(source, new ArrayList<>());
+                for (ServerApi.PlaylistItem item : items) {
+                    if ("like".equals(item.feedback)) queue.add(item);
+                    else if (!item.played && !item.skipped && !"skip".equals(item.feedback)
+                            && !"hard".equals(item.feedback) && !item.id.startsWith("local-")) {
+                        if (!channels.containsKey(item.provider)) channels.put(item.provider,new ArrayList<>());
+                        channels.get(item.provider).add(item);
+                    }
+                }
+                int count = 0;
+                for (int round = 0; round < items.size() && count < 30; round++) {
+                    for (List<ServerApi.PlaylistItem> channel : channels.values()) {
+                        if (round < channel.size() && count < 30) {
+                            queue.add(channel.get(round));
+                            count++;
+                        }
+                    }
+                }
+                for (ServerApi.PlaylistItem item : queue) {
+                    Long retry = retryCacheAt.get(item.id);
+                    if (store.contains(item.id) || (item.id.equals(playing) && !"like".equals(item.feedback))
+                            || (retry != null && retry > SystemClock.elapsedRealtime())) continue;
+                    selected = item.id;
+                    break;
+                }
+                if (selected == null) return;
+                VideoCache.Cancellation stop = new VideoCache.Cancellation() {
+                    long checkAt;
+                    boolean metered;
+                    public boolean requested() {
+                        long now = SystemClock.elapsedRealtime();
+                        if (now >= checkAt) {
+                            metered = !unmetered();
+                            checkAt = now + 1000;
+                        }
+                        return metered || !foreground || scheduleBlocked || cache != store
+                            || Thread.currentThread().isInterrupted();
+                    }
+                };
+                String url = service.prepare(selected, null, true, true);
+                if (stop.requested() || !unmetered()) return;
+                File file = store.download(selected, url, stop, null);
+                if (file == null && !url.equals(service.videoUrl(selected)) && !stop.requested())
+                    file = store.download(selected, service.videoUrl(selected), stop, null);
+                success = file != null;
+                if (success) Log.i(TAG, "Cached " + selected + " bytes=" + file.length());
+            } catch (IOException | RuntimeException error) {
+                Log.w(TAG, "Cache unavailable for " + selected);
+            } finally {
+                boolean more = selected != null;
+                if (more && !success && foreground && !scheduleBlocked && store == cache && unmetered())
+                    retryCacheAt.put(selected, SystemClock.elapsedRealtime() + 600000L);
+                handler.post(() -> {
+                    filling = false;
+                    if (more && foreground) handler.postDelayed(this::fillCache, 1000);
+                });
+            }
+        });
+    }
+
+    private void openCacheSettings() {
+        int[] sizes = {5, 10, 20, 30};
+        String[] options = new String[sizes.length];
+        int checked = 0;
+        for (int i = 0; i < sizes.length; i++) {
+            options[i] = sizes[i] + " GB";
+            if (cache.limit == sizes[i] * VideoCache.GB) checked = i;
+        }
+        VideoCache.Stats stats = cache.stats();
+        showTracked(new AlertDialog.Builder(this)
+            .setTitle("本机缓存 · " + stats.entries + " 条 · " + formatBytes(stats.bytes))
+            .setSingleChoiceItems(options, checked, (d, i) -> {
+                prefs.edit().putInt("cacheGB", sizes[i]).apply();
+                cache.limit = sizes[i] * VideoCache.GB;
+                downloadWorker.execute(cache::removeIncomplete);
+                d.dismiss();
+                fillCache();
+            }).setNegativeButton(R.string.cancel, null).create(), null);
+    }
+
     private void openPlaybackSettings() {
         String[] labels = {
             getString(R.string.playback_speed),
-            getString(R.string.playback_mode),
             getString(R.string.sleep_timer),
             getString(R.string.ab_loop),
-            getString(R.string.subtitles)
+            getString(R.string.subtitles),
+            getString(R.string.mute_playback),
+            "本机视频缓存 · " + formatBytes(cache.limit)
         };
         showTracked(new AlertDialog.Builder(this)
             .setTitle(R.string.playback_settings)
@@ -2812,53 +3532,17 @@ public final class PlayerActivity extends Activity {
                 handler.post(() -> {
                     switch (which) {
                         case 0: openSpeedDialog(); break;
-                        case 1: openModeDialog(); break;
-                        case 2: openSleepDialog(); break;
-                        case 3: openLoopDialog(); break;
-                        case 4: toggleSubtitles(); break;
+                        case 1: openSleepDialog(); break;
+                        case 2: openLoopDialog(); break;
+                        case 3: toggleSubtitles(); break;
+                        case 4: toggleMute(); break;
+                        case 5: openCacheSettings(); break;
                         default: break;
                     }
                 });
             })
             .setNegativeButton(R.string.cancel, null)
             .create(), null);
-    }
-
-    private void openModeDialog() {
-        String[] labels = {
-            getString(R.string.mode_sequence),
-            getString(R.string.mode_repeat_one),
-            getString(R.string.mode_repeat_all)
-        };
-        showTracked(new AlertDialog.Builder(this)
-            .setTitle(R.string.playback_mode)
-            .setSingleChoiceItems(labels, playbackMode, (dialog, which) -> {
-                setPlaybackMode(which);
-                dialog.dismiss();
-            })
-            .setNegativeButton(R.string.cancel, null)
-            .create(), null);
-    }
-
-    private void setPlaybackMode(int mode) {
-        if (mode < MODE_SEQUENCE || mode > MODE_REPEAT_ALL) {
-            return;
-        }
-        playbackMode = mode;
-        prefs.edit().putInt(PLAYBACK_MODE, mode).apply();
-        showBadge(getString(R.string.mode_badge, modeLabel()));
-        renderOverlay();
-    }
-
-    private String modeLabel() {
-        switch (playbackMode) {
-            case MODE_REPEAT_ONE:
-                return getString(R.string.mode_repeat_one);
-            case MODE_REPEAT_ALL:
-                return getString(R.string.mode_repeat_all);
-            default:
-                return getString(R.string.mode_sequence);
-        }
     }
 
     private void openSleepDialog() {
@@ -2984,7 +3668,13 @@ public final class PlayerActivity extends Activity {
         grid.requestFocus();
     }
 
-    private void openHistory() {
+
+    private LinearLayout.LayoutParams matchWrap() {
+        return new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    }
+
+    private List<Integer> resumePositions() {
         final List<Integer> positions = new ArrayList<>();
         for (int i = 0; i < playlist.size(); i++) {
             ServerApi.PlaylistItem item = playlist.get(i);
@@ -2995,10 +3685,6 @@ public final class PlayerActivity extends Activity {
                 positions.add(i);
             }
         }
-        if (positions.isEmpty()) {
-            toast(R.string.history_empty);
-            return;
-        }
         positions.sort((first, second) -> {
             long firstTime = playlist.get(first).updatedAt;
             long secondTime = playlist.get(second).updatedAt;
@@ -3007,6 +3693,15 @@ public final class PlayerActivity extends Activity {
             }
             return Long.compare(playlist.get(second).addedAt, playlist.get(first).addedAt);
         });
+        return positions;
+    }
+
+    private void openHistory() {
+        final List<Integer> positions = resumePositions();
+        if (positions.isEmpty()) {
+            toast(R.string.history_empty);
+            return;
+        }
         ListView list = new ListView(this);
         list.setAdapter(new QueueAdapter(positions));
         list.setOnItemClickListener((parent, view, position, id) -> {
@@ -3121,7 +3816,7 @@ public final class PlayerActivity extends Activity {
             if (item.skipped) {
                 meta = getString(R.string.queue_skipped_prefix) + meta;
             }
-            holder.meta.setText(meta);
+            holder.meta.setText(item.withProvider(meta));
             holder.meta.setTextColor(item.recommended()
                 ? 0xFF8FD3A8 : current ? 0xFFD9BE86 : 0xFFAFC2BA);
             loadCover(holder.cover, item.cover);
@@ -3245,7 +3940,7 @@ public final class PlayerActivity extends Activity {
             if (item.skipped) {
                 meta = getString(R.string.queue_skipped_prefix) + meta;
             }
-            holder.meta.setText(meta);
+            holder.meta.setText(item.withProvider(meta));
             holder.meta.setTextColor(item.recommended()
                 ? 0xFF8FD3A8 : current ? 0xFFD9BE86 : 0xFFAFC2BA);
             loadCover(holder.cover, item.cover);
@@ -3254,6 +3949,10 @@ public final class PlayerActivity extends Activity {
     }
 
     private void loadCover(ImageView view, String address) {
+        if (address != null && address.startsWith("/api/cover/")) {
+            loadCover(view, api.base() + address);
+            return;
+        }
         if (address == null || address.isEmpty()) {
             view.setTag(null);
             view.setImageDrawable(null);
@@ -3296,7 +3995,12 @@ public final class PlayerActivity extends Activity {
             connection = (HttpURLConnection) new URL(address).openConnection();
             connection.setConnectTimeout(6000);
             connection.setReadTimeout(10000);
-            connection.setInstanceFollowRedirects(true);
+            boolean ownCover = address.startsWith(api.base() + "/api/cover/");
+            connection.setInstanceFollowRedirects(!ownCover);
+            if (ownCover) {
+                connection.setRequestProperty("X-Device-Id", deviceId());
+                connection.setRequestProperty("X-Device-Key", api.deviceKey);
+            }
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {
                 return null;
@@ -3334,10 +4038,14 @@ public final class PlayerActivity extends Activity {
     }
 
     private void openSearch() {
-        if (searchBusy) {
-            toast(R.string.search_busy);
+        if (prefs.getBoolean(SEARCH_PIN_REQUIRED, true)) {
+            askParentPin(this::openSearchDialog);
             return;
         }
+        openSearchDialog();
+    }
+
+    private void openSearchDialog() {
         EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT);
         input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
@@ -3375,55 +4083,16 @@ public final class PlayerActivity extends Activity {
         wrapper.setPadding(dp(24), dp(8), dp(24), 0);
         wrapper.addView(input, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        List<String> defaults = defaultKeywordOptions();
-        if (!defaults.isEmpty()) {
-            TextView label = new TextView(this);
-            label.setText(R.string.search_defaults);
-            label.setTextSize(14);
-            label.setTextColor(0xFFD2E0DB);
-            label.setPadding(0, dp(16), 0, dp(4));
-            wrapper.addView(label, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-            ListView list = new ListView(this);
-            list.setAdapter(new ArrayAdapter<>(this,
-                android.R.layout.simple_list_item_1, defaults));
-            list.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(52) * Math.min(3, defaults.size())));
-            list.setOnItemClickListener((parent, view, position, id) ->
-                runSearch(defaults.get(position)));
-            wrapper.addView(list);
-        }
-        List<String> history = searchHistory();
-        if (!history.isEmpty()) {
-            TextView label = new TextView(this);
-            label.setText(R.string.search_history);
-            label.setTextSize(14);
-            label.setTextColor(0xFFD2E0DB);
-            label.setPadding(0, dp(16), 0, dp(4));
-            wrapper.addView(label, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-            ListView list = new ListView(this);
-            list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, history));
-            list.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(56) * history.size()));
-            list.setOnItemClickListener((parent, view, position, id) -> runSearch(history.get(position)));
-            wrapper.addView(list);
-        }
         searchDialog = new AlertDialog.Builder(this)
             .setTitle(R.string.search)
             .setView(wrapper)
             .setPositiveButton(R.string.search_submit, null)
             .setNegativeButton(R.string.cancel, null)
-            .setNeutralButton(R.string.search_history_clear, null)
             .create();
         searchDialog.setCanceledOnTouchOutside(false);
         searchDialog.setOnShowListener(dialog -> {
             searchDialog.getButton(DialogInterface.BUTTON_POSITIVE)
                 .setOnClickListener(view -> submitSearch(input));
-            View clear = searchDialog.getButton(DialogInterface.BUTTON_NEUTRAL);
-            clear.setVisibility(history.isEmpty() ? View.GONE : View.VISIBLE);
-            clear.setOnClickListener(view -> clearSearchHistory());
         });
         showTracked(searchDialog, null);
         input.requestFocus();
@@ -3436,15 +4105,14 @@ public final class PlayerActivity extends Activity {
         });
     }
 
-    private List<String> defaultKeywordOptions() {
-        List<String> options = new ArrayList<>();
-        for (String keyword : defaultKeywords) {
-            String value = keyword == null ? "" : keyword.trim();
-            if (!value.isEmpty()) {
-                options.add(value);
-            }
+    private void submitSearch(EditText input) {
+        String text = input.getText().toString().trim();
+        if (text.isEmpty()) {
+            input.setError(getString(R.string.search_keyword_required));
+            return;
         }
-        return options;
+        searchDialog.dismiss();
+        browseItems(text, "search");
     }
 
     private boolean isDialogShowing() {
@@ -3465,124 +4133,18 @@ public final class PlayerActivity extends Activity {
                 onDismiss.run();
             }
         });
+        Window window = dialog.getWindow();
+        if (window != null) {
+            // No dialog window animation: some TV firmwares leave a translucent
+            // dialog window half-faded, which hides its content and eats keys.
+            window.setWindowAnimations(0);
+        }
         try {
             dialog.show();
         } catch (RuntimeException error) {
             activeDialogs.remove(dialog);
             Log.w(TAG, "Could not show dialog", error);
         }
-    }
-
-    private void submitSearch(EditText input) {
-        String keyword = input.getText().toString().trim();
-        if (keyword.isEmpty()) {
-            input.setError(getString(R.string.search_keyword_required));
-            return;
-        }
-        runSearch(keyword);
-    }
-
-    private List<String> searchHistory() {
-        List<String> items = new ArrayList<>();
-        String raw = prefs.getString(SEARCH_HISTORY, "");
-        if (raw == null || raw.isEmpty()) {
-            return items;
-        }
-        for (String entry : raw.split("\n")) {
-            String value = entry.trim();
-            if (!value.isEmpty()) {
-                items.add(value);
-            }
-        }
-        return items;
-    }
-
-    private void saveSearchHistory(String keyword) {
-        List<String> items = searchHistory();
-        items.remove(keyword);
-        items.add(0, keyword);
-        while (items.size() > SEARCH_HISTORY_MAX) {
-            items.remove(items.size() - 1);
-        }
-        prefs.edit().putString(SEARCH_HISTORY, TextUtils.join("\n", items)).apply();
-    }
-
-    private void clearSearchHistory() {
-        prefs.edit().remove(SEARCH_HISTORY).apply();
-        if (searchDialog != null) {
-            searchDialog.dismiss();
-        }
-        toast(R.string.search_history_cleared);
-        openSearch();
-    }
-
-    private void runSearch(String keyword) {
-        if (searchBusy) {
-            toast(R.string.search_busy);
-            return;
-        }
-        saveSearchHistory(keyword);
-        searchBusy = true;
-        if (searchDialog != null) {
-            searchDialog.dismiss();
-        }
-        showSearchProgress();
-        final ServerApi currentApi = api;
-        final int generation = serverGeneration;
-        searchWorker.execute(() -> {
-            try {
-                ServerApi.SearchResult result = currentApi.search(keyword, true);
-                handler.post(() -> {
-                    searchBusy = false;
-                    if (!foreground || generation != serverGeneration) {
-                        return;
-                    }
-                    hideSearchProgress();
-                    String message;
-                    if (result.added == 0 && result.pending == 0 && result.rejected == 0) {
-                        message = getString(R.string.search_none);
-                    } else if (result.rejected > 0) {
-                        message = getString(R.string.search_result_filtered,
-                            result.added, result.rejected);
-                    } else {
-                        message = getString(R.string.search_added, result.added);
-                    }
-                    if (result.pending > 0) {
-                        message += " · " + getString(R.string.search_pending, result.pending);
-                    }
-                    if (result.degraded) {
-                        message += " · " + getString(R.string.search_degraded);
-                    }
-                    toastLong(message);
-                    refreshPlaylist();
-                });
-            } catch (IOException error) {
-                handler.post(() -> {
-                    searchBusy = false;
-                    if (foreground && generation == serverGeneration) {
-                        hideSearchProgress();
-                        toast(R.string.search_failed);
-                    }
-                });
-            }
-        });
-    }
-
-    private void showSearchProgress() {
-        if (seekBadge == null) {
-            return;
-        }
-        seekBadge.setText(R.string.search_started);
-        seekBadge.setVisibility(View.VISIBLE);
-        seekBadge.removeCallbacks(hideSeekBadge);
-    }
-
-    private void hideSearchProgress() {
-        if (seekBadge == null) {
-            return;
-        }
-        seekBadge.removeCallbacks(hideSeekBadge);
-        seekBadge.setVisibility(View.GONE);
     }
 
     private void openSettings() {
@@ -3685,9 +4247,8 @@ public final class PlayerActivity extends Activity {
         lastPlayedId = null;
         lastPlayedAddedAt = 0;
         playlist.clear();
-        api = new ServerApi(address, deviceId());
-        cache = new VideoCache(new File(getCacheDir(), "videos"),
-            VideoCache.LIMIT_BYTES, api.base());
+        api = new ServerApi(address, deviceId(), deviceKey(address));
+        cache = createCache();
         final VideoCache newCache = cache;
         downloadWorker.execute(newCache::removeIncomplete);
         serverError = false;
@@ -3703,7 +4264,7 @@ public final class PlayerActivity extends Activity {
             input.setError(getString(R.string.server_invalid));
             return;
         }
-        ServerApi currentApi = new ServerApi(address, deviceId());
+        ServerApi currentApi = new ServerApi(address, deviceId(), deviceKey(address));
         final VideoCache currentCache = cache;
         apiWorker.execute(() -> {
             try {
@@ -3729,7 +4290,7 @@ public final class PlayerActivity extends Activity {
                     VideoCache.Stats cacheStats = currentCache.stats();
                     smartText += "\n" + getString(R.string.cache_detail,
                         cacheStats.entries, formatBytes(cacheStats.bytes),
-                        formatBytes(VideoCache.LIMIT_BYTES));
+                        formatBytes(currentCache.limit));
                 }
                 final String smartSummary = smartText;
                 handler.post(() -> {
@@ -3977,18 +4538,6 @@ public final class PlayerActivity extends Activity {
             getResources().getDisplayMetrics()));
     }
 
-    private static final class CancelFlag implements VideoCache.Cancellation {
-        private volatile boolean cancelled;
-
-        void cancel() {
-            cancelled = true;
-        }
-
-        @Override
-        public boolean requested() {
-            return cancelled;
-        }
-    }
 
     private static final class SubtitleCue {
         final long start;

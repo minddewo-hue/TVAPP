@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
+  <script src="/auth.js"></script>
   <title>小小放映室 · 服务端</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%23e8734a'/><path d='M20 26h24v14H20z' fill='%23fff7ea'/><path d='M20 26l8-7v7zm8 0l8-7v7zm8 0l8-7v7z' fill='%23f2c66d'/></svg>">
   <style>
@@ -520,6 +521,11 @@
       box-shadow: 0 0 0 3px rgba(242, 198, 109, 0.1);
     }
 
+    .field .input:disabled {
+      opacity: .6;
+      cursor: not-allowed;
+    }
+
     .field small { color: var(--faint); font-size: 10px; line-height: 1.5; }
 
     .smart-textarea {
@@ -612,13 +618,6 @@
     .level-head strong { font-family: var(--serif); font-size: 14px; }
     .level-head small { display: block; margin-top: 2px; color: var(--faint); font-size: 10px; }
 
-    .review-batch-actions {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-      justify-content: flex-end;
-    }
-
     .level-pill {
       padding: 3px 8px;
       border: 1px solid var(--line-strong);
@@ -669,50 +668,6 @@
     }
 
     .cache-metrics .smart-metric { min-height: 96px; }
-
-    .review-list { display: grid; gap: 9px; }
-
-    .review-card {
-      display: grid;
-      grid-template-columns: 104px minmax(0, 1fr) auto;
-      gap: 12px;
-      align-items: center;
-      padding: 10px;
-      border: 1px solid var(--line);
-      border-radius: 13px;
-      background: rgba(255, 255, 255, 0.02);
-    }
-
-    .review-cover {
-      position: relative;
-      aspect-ratio: 16 / 9;
-      overflow: hidden;
-      border-radius: 8px;
-      background: linear-gradient(145deg, #1a2822, #0c1512);
-    }
-
-    .review-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
-
-    .review-title {
-      display: -webkit-box;
-      overflow: hidden;
-      color: var(--cream);
-      font-size: 12px;
-      font-weight: 700;
-      line-height: 1.5;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
-    }
-
-    .review-meta { margin-top: 4px; color: var(--faint); font-size: 10px; }
-    .review-reason { margin-top: 5px; color: var(--muted); font-size: 10px; line-height: 1.5; }
-
-    .review-actions {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-      justify-content: flex-end;
-    }
 
     .verdict-badge {
       display: inline-flex;
@@ -968,6 +923,10 @@
     }
 
     .goal-form .input { width: 110px; }
+
+    .schedule-form { margin-top: 12px; }
+    .schedule-form .input { width: 92px; }
+    .schedule-form .button { flex: 0 0 auto; }
 
     .server-line {
       display: flex;
@@ -1456,6 +1415,296 @@
       text-align: center;
     }
 
+    .card.sources { grid-column: span 12; animation-delay: 0.28s; }
+
+    .source-tabs {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+      width: fit-content;
+      max-width: 100%;
+      margin-bottom: 14px;
+      padding: 4px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    .source-tab {
+      padding: 8px 13px;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      color: var(--muted);
+      background: transparent;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+    }
+
+    .source-tab:hover { color: var(--cream); background: rgba(255, 255, 255, 0.04); }
+
+    .source-tab.active {
+      border-color: rgba(242, 198, 109, 0.28);
+      color: var(--cream);
+      background: rgba(242, 198, 109, 0.09);
+      box-shadow: inset 0 -1px 0 rgba(242, 198, 109, 0.35);
+    }
+
+    .source-search { display: flex; gap: 9px; }
+    .source-search .input { min-height: 44px; }
+    .source-search .button { flex: 0 0 auto; min-height: 44px; }
+
+    .source-add-row { display: flex; gap: 9px; margin-top: 8px; }
+    .source-add-row .input { min-height: 36px; padding: 0 12px; font-size: 11px; }
+    .source-add-row .button { flex: 0 0 auto; min-height: 36px; }
+
+    .source-results {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      max-height: 640px;
+      margin-top: 16px;
+      overflow: auto;
+      padding-right: 4px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(242, 198, 109, 0.35) transparent;
+    }
+
+    .source-results[hidden],
+    .source-search-wrap[hidden],
+    .source-pt[hidden],
+    .source-settings[hidden] { display: none; }
+
+    .source-results .empty { grid-column: 1 / -1; }
+
+    .source-result {
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: rgba(7, 13, 11, 0.52);
+      transition: border-color 0.18s ease, transform 0.18s ease;
+    }
+
+    .source-result:hover { border-color: var(--line-strong); transform: translateY(-2px); }
+
+    .source-cover { aspect-ratio: 16 / 9; }
+
+    .source-body { padding: 10px 11px 12px; }
+
+    .source-title {
+      display: -webkit-box;
+      min-height: 36px;
+      overflow: hidden;
+      color: var(--cream);
+      font-size: 12px;
+      line-height: 1.5;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+    }
+
+    .source-meta {
+      margin-top: 6px;
+      overflow: hidden;
+      color: var(--faint);
+      font-size: 9px;
+      line-height: 1.5;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .source-result-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-top: 9px;
+    }
+
+    .source-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 6px;
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      color: var(--muted);
+      font-size: 8px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      white-space: nowrap;
+    }
+
+    .source-badge.archive { color: var(--teal); border-color: rgba(121, 201, 181, 0.35); }
+    .source-badge.youtube { color: var(--red); border-color: rgba(224, 122, 99, 0.35); }
+    .source-badge.bilibili { color: #7cc7ff; border-color: rgba(124, 199, 255, 0.32); }
+    .source-badge.pt { color: var(--amber); border-color: rgba(242, 198, 109, 0.35); }
+
+    .source-provider-hint {
+      min-height: 16px;
+      margin: -4px 0 12px;
+      color: var(--faint);
+      font-size: 10px;
+      line-height: 1.6;
+    }
+
+    .source-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    .source-chip {
+      padding: 5px 10px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: var(--muted);
+      background: rgba(255, 255, 255, 0.02);
+      font-size: 9px;
+      cursor: pointer;
+      transition: color 0.18s ease, border-color 0.18s ease;
+    }
+
+    .source-chip:hover { color: var(--cream); border-color: var(--line-strong); }
+
+    .source-chip.active {
+      border-color: rgba(224, 122, 99, 0.45);
+      color: var(--cream);
+      background: rgba(224, 122, 99, 0.1);
+    }
+
+    .source-health {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .health-item {
+      padding: 9px 11px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: rgba(6, 12, 10, 0.45);
+    }
+
+    .health-item.ok { border-color: rgba(121, 201, 181, 0.32); }
+    .health-item.bad { border-color: rgba(224, 122, 99, 0.45); }
+
+    .health-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      color: var(--cream);
+      font-size: 10px;
+      font-weight: 600;
+    }
+
+    .health-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--faint);
+    }
+
+    .health-item.ok .health-dot { background: var(--teal); box-shadow: 0 0 8px rgba(121, 201, 181, 0.6); }
+    .health-item.bad .health-dot { background: var(--red); }
+    .health-msg { margin-top: 5px; color: var(--faint); font-size: 9px; line-height: 1.5; }
+
+    .source-pt {
+      margin-top: 4px;
+      padding: 16px;
+      border: 1px dashed var(--line-strong);
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.018);
+    }
+
+    .pt-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+
+    .pt-steps div {
+      display: flex;
+      gap: 9px;
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.65;
+    }
+
+    .pt-steps b {
+      display: grid;
+      place-items: center;
+      flex: 0 0 22px;
+      width: 22px;
+      height: 22px;
+      border: 1px solid rgba(242, 198, 109, 0.35);
+      border-radius: 50%;
+      color: var(--amber);
+      font-size: 10px;
+    }
+
+    .pt-folder {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 14px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: rgba(6, 12, 10, 0.5);
+    }
+
+    .pt-folder span { color: var(--faint); font-size: 10px; white-space: nowrap; }
+
+    .pt-folder code {
+      flex: 1;
+      overflow: hidden;
+      color: var(--cream);
+      font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      font-size: 10px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .pt-note { margin: 12px 0 0; color: var(--faint); font-size: 10px; line-height: 1.7; }
+
+    .source-settings {
+      margin-top: 16px;
+      padding: 14px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.018);
+    }
+
+    .source-settings-head strong { color: var(--cream); font-size: 12px; }
+
+    .source-settings-head p {
+      margin: 4px 0 0;
+      color: var(--faint);
+      font-size: 10px;
+      line-height: 1.6;
+    }
+
+    .source-settings-form {
+      display: grid;
+      grid-template-columns: 130px minmax(0, 1fr) auto;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .source-settings-form .input { min-height: 38px; font-size: 11px; }
+    .source-settings-form select.input { padding: 0 10px; }
+
+    .source-login-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .source-login-row .source-settings-hint { flex: 1; min-width: 180px; margin: 0; }
+
+    .source-settings-hint { margin: 8px 0 0; color: var(--faint); font-size: 9px; }
+
     .filter-grid {
       display: grid;
       grid-template-columns: minmax(0, 1.5fr) 130px 130px;
@@ -1599,6 +1848,8 @@
       .smart-grid { grid-template-columns: 1fr; }
       .smart-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .media-grid { grid-template-columns: 1fr; }
+      .source-results { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .pt-steps { grid-template-columns: 1fr; }
     }
 
     @media (max-width: 720px) {
@@ -1638,6 +1889,12 @@
       .filter-grid { grid-template-columns: 1fr; }
       .media-form { grid-template-columns: 1fr; }
       .media-form .button { width: 100%; }
+      .source-search { flex-direction: column; }
+      .source-search .button { width: 100%; }
+      .source-add-row { flex-direction: column; }
+      .source-add-row .button { width: 100%; }
+      .source-results { grid-template-columns: 1fr; }
+      .source-settings-form { grid-template-columns: 1fr; }
       .footer { flex-direction: column; }
     }
 
@@ -1658,6 +1915,7 @@
       </div>
       <div class="top-actions">
         <div id="connection" class="pill"><span class="dot"></span><span id="connectionText">正在连接服务端</span></div>
+        <a class="button ghost" href="/">家长首页</a>
         <a class="button ghost" href="/remote">手机遥控</a>
         <button id="loginBtn" class="button ghost" type="button">登录抖音</button>
       </div>
@@ -1690,7 +1948,7 @@
           <div class="metric">
             <span>本地缓存</span>
             <strong id="cacheSize">0 MB</strong>
-            <small>服务端代理下载的视频</small>
+            <small>历史视频缓存</small>
           </div>
           <div id="chromeMetric" class="metric">
             <span>Chrome</span>
@@ -1720,11 +1978,6 @@
         </div>
         <div class="now-settings">
           <label>模式
-            <select id="adminMode">
-              <option value="0">顺序播放</option>
-              <option value="1">单条循环</option>
-              <option value="2">队列循环</option>
-            </select>
           </label>
           <label>睡眠
             <select id="adminSleep">
@@ -1764,7 +2017,7 @@
             <small id="smartTokensToday">0 tokens</small>
           </div>
           <div id="smartPendingMetric" class="smart-metric">
-            <span>待人工审核</span>
+            <span>后台重试</span>
             <strong id="smartPending">0</strong>
             <small>拿不准的内容不会自动播放</small>
           </div>
@@ -1778,7 +2031,6 @@
         <div class="smart-tabs" role="tablist" aria-label="智能推荐设置">
           <button class="smart-tab active" type="button" role="tab" aria-selected="true" data-smart-tab="policy">策略与画像</button>
           <button class="smart-tab" type="button" role="tab" aria-selected="false" data-smart-tab="llm">LLM 分级</button>
-          <button class="smart-tab" type="button" role="tab" aria-selected="false" data-smart-tab="review">待审 <em id="smartReviewCount">0</em></button>
           <button class="smart-tab" type="button" role="tab" aria-selected="false" data-smart-tab="cache">视频缓存</button>
         </div>
 
@@ -1790,7 +2042,7 @@
                 <p>控制审核严格度、补位时机和重复播放冷却。数值保存后立即生效。</p>
                 <div class="smart-form">
                   <div class="switch-row span-2">
-                    <div><strong>启用智能审核</strong><small>关闭后仅保留原有搜索和队列逻辑</small></div>
+                    <div><strong>启用文字筛选</strong><small>关闭后暂停自动采集和推荐</small></div>
                     <label class="switch"><input id="smartEnabled" type="checkbox" checked><i></i></label>
                   </div>
                   <div class="switch-row span-2">
@@ -1804,7 +2056,7 @@
                       <option value="balanced">均衡</option>
                       <option value="relaxed">宽松</option>
                     </select>
-                    <small>严格模式在模型不可用时转人工审核</small>
+                    <small>模型不可用时暂不上架，后台自动重试</small>
                   </div>
                   <div class="field">
                     <label for="smartMinConfidence">最低置信度</label>
@@ -1817,12 +2069,12 @@
                   </div>
                   <div class="field">
                     <label for="smartLowWatermark">低水位</label>
-                    <input id="smartLowWatermark" class="input" type="number" min="1" max="30" step="1" value="5">
+                    <input id="smartLowWatermark" class="input" type="number" min="1" max="1000" step="1" value="100">
                     <small>可见内容少于该值时补位</small>
                   </div>
                   <div class="field">
                     <label for="smartRefill">每次补充条数</label>
-                    <input id="smartRefill" class="input" type="number" min="1" max="5" step="1" value="2">
+                    <input id="smartRefill" class="input" type="number" min="1" max="20" step="1" value="10">
                   </div>
                   <div class="field">
                     <label for="smartMaxCandidates">候选上限</label>
@@ -1844,6 +2096,7 @@
                     <label for="smartBlockedAuthors">拉黑作者（逗号分隔）</label>
                     <textarea id="smartBlockedAuthors" class="input smart-textarea" spellcheck="false" placeholder="例如：某某育儿，某直播账号"></textarea>
                   </div>
+                  <input id="smartTrustedAuthors" type="hidden">
                 </div>
               </div>
 
@@ -1854,6 +2107,20 @@
                   <div class="field span-2">
                     <label for="smartProfileName">画像名称</label>
                     <input id="smartProfileName" class="input" type="text" value="三年级英语">
+                  </div>
+                  <div class="field">
+                    <label for="smartProfileBirthDate">出生日期</label>
+                    <input id="smartProfileBirthDate" class="input" type="date">
+                    <small>可选；填写后按生日自动计算年龄和年级</small>
+                  </div>
+                  <div class="field">
+                    <label for="smartProfileAge">年龄</label>
+                    <input id="smartProfileAge" class="input" type="number" min="0" max="18" step="1" value="9">
+                    <small id="smartProfileAgeHint">填写年龄或生日后自动计算推荐档位</small>
+                  </div>
+                  <div class="switch-row span-2">
+                    <div><strong>按生日自动调整</strong><small>每年自动更新年龄范围和年级，推荐内容随年龄升级</small></div>
+                    <label class="switch"><input id="smartProfileAutoAge" type="checkbox" checked><i></i></label>
                   </div>
                   <div class="field">
                     <label for="smartProfileGrade">年级</label>
@@ -1917,7 +2184,7 @@
                     </select>
                   </div>
                   <div class="switch-row span-2">
-                    <div><strong>L3 复核不确定内容</strong><small>L2 判为待审时，再交给 L3 判断一次</small></div>
+                    <div><strong>L3 复核不确定内容</strong><small>L2 不确定时，再交给 L3 判断一次</small></div>
                     <label class="switch"><input id="smartEscalate" type="checkbox"><i></i></label>
                   </div>
                 </div>
@@ -2056,26 +2323,11 @@
             </div>
           </div>
 
-          <div class="smart-panel" data-smart-panel="review">
-            <div class="smart-section">
-              <div class="level-head">
-                <div><strong>待家长确认</strong><small>模型拿不准的内容不会自动播放，通过后才会进入队列</small></div>
-                <div class="review-batch-actions">
-                  <button id="smartApproveSuggested" class="button small" type="button">通过建议项 (0)</button>
-                  <button id="smartRecheckPage" class="button small ghost" type="button">重新审核本页</button>
-                  <button id="smartRejectPage" class="button small danger" type="button">拒绝本页</button>
-                  <button id="smartRefreshReviews" class="button small ghost" type="button">刷新</button>
-                </div>
-              </div>
-              <div id="smartReviewList" class="review-list"><div class="empty">正在读取待审内容…</div></div>
-            </div>
-          </div>
-
           <div class="smart-panel" data-smart-panel="cache">
             <div class="smart-grid">
               <div class="smart-section">
-                <h3>服务端视频缓存</h3>
-                <p>电视播放时由服务端代理下载，重复播放不用再次联网。超过保留期或容量上限会自动清理。</p>
+                <h3>APP 本地缓存</h3>
+                <p>每台设备默认 5 GB，可在 APP 播放设置中调整。服务器仅转发视频流，以下统计仅涉及旧版缓存。</p>
                 <div class="cache-metrics">
                   <div class="smart-metric">
                     <span>当前占用</span>
@@ -2100,27 +2352,23 @@
                 </div>
               </div>
               <div class="smart-section">
-                <h3>清理策略</h3>
-                <p>默认保留 7 天，和电视端本地缓存策略保持一致。</p>
+                <h3>旧版缓存清理</h3>
+                <p>以下设置只影响服务器上遗留的文件。</p>
                 <div class="smart-form">
                   <div class="field">
-                    <label for="smartCacheTtl">保留天数</label>
-                    <input id="smartCacheTtl" class="input" type="number" min="1" max="90" step="1" value="7">
+                    <label for="smartCacheTtl">闲置时间（分钟）</label>
+                    <input id="smartCacheTtl" class="input" type="number" min="5" max="1440" step="1" value="30">
                   </div>
                   <div class="field">
                     <label for="smartCacheMaxGb">容量上限（GB）</label>
-                    <input id="smartCacheMaxGb" class="input" type="number" min="1" max="1024" step="1" value="20">
-                  </div>
-                  <div class="field span-2">
-                    <label for="smartCacheInterval">清理间隔（小时）</label>
-                    <input id="smartCacheInterval" class="input" type="number" min="1" max="168" step="1" value="6">
+                    <input id="smartCacheMaxGb" class="input" type="number" min="1" max="1024" step="1" value="2">
                   </div>
                 </div>
                 <div class="smart-actions">
                   <button id="smartCleanCache" class="button small danger" type="button">立即清理</button>
-                  <span id="smartCacheResult" class="llm-test-result">默认只保留 7 天</span>
+                  <span id="smartCacheResult" class="llm-test-result"></span>
                 </div>
-                <div class="smart-note">电视端本地缓存仍由 App 自己按 7 天清理；这里管理服务端代理缓存。</div>
+                <div class="smart-note">此处只管理服务端临时缓存，家庭原片独立保存。</div>
               </div>
             </div>
           </div>
@@ -2165,6 +2413,32 @@
             <button id="saveGoalBtn" class="button small" type="button">保存目标</button>
             <span id="reportDeviceName" class="device-meta"></span>
           </div>
+          <div class="goal-form schedule-form">
+            <label class="filter-check">
+              <input id="scheduleEnabled" type="checkbox">
+              观看时段
+            </label>
+            <label>工作日
+              <input id="scheduleWeekdayStart" class="input" type="time" step="300" value="17:00">
+              至
+              <input id="scheduleWeekdayEnd" class="input" type="time" step="300" value="20:30">
+            </label>
+            <label>周末
+              <input id="scheduleWeekendStart" class="input" type="time" step="300" value="08:00">
+              至
+              <input id="scheduleWeekendEnd" class="input" type="time" step="300" value="20:30">
+            </label>
+            <label>睡觉
+              <input id="scheduleBedtime" class="input" type="time" step="300" value="21:00">
+            </label>
+            <label class="filter-check">
+              <input id="scheduleHardStop" type="checkbox" checked>
+              到点强制停止
+            </label>
+            <button id="saveScheduleBtn" class="button small" type="button">保存时段</button>
+            <button id="scheduleUnlockBtn" class="button small ghost" type="button">延长 30 分钟</button>
+            <span id="scheduleHint" class="device-meta"></span>
+          </div>
         </div>
       </section>
 
@@ -2188,7 +2462,7 @@
         <div class="card-head">
           <div>
             <h2>播放队列</h2>
-            <p>按顺序播放。服务端自动搜索的新视频会追加到这里。</p>
+            <p>全家共享，自动加入通过筛选的节目。</p>
           </div>
           <button id="clearBtn" class="button small danger" type="button">清空</button>
         </div>
@@ -2247,6 +2521,100 @@
             </div>
           </div>
           <p id="mediaScanError" class="media-error" hidden></p>
+        </div>
+      </section>
+
+      <section class="card sources">
+        <div class="card-head">
+          <div>
+            <h2>片源</h2>
+            <p>搜索公版纪录片、YouTube 免费完整片和 B站公开课。加入队列后由 APP 缓存。</p>
+          </div>
+          <div class="media-head-actions">
+            <span id="sourceToolState" class="media-scan-note">正在检查下载工具…</span>
+            <button id="sourceHealthBtn" class="button small ghost" type="button">测试连接</button>
+            <button id="sourceSettingsBtn" class="button small ghost" type="button">Cookie 设置</button>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="source-tabs" role="tablist" aria-label="片源">
+            <button class="source-tab active" type="button" role="tab" aria-selected="true"
+              data-source-provider="archive">Internet Archive</button>
+            <button class="source-tab" type="button" role="tab" aria-selected="false"
+              data-source-provider="youtube">YouTube</button>
+            <button class="source-tab" type="button" role="tab" aria-selected="false"
+              data-source-provider="bilibili">B站</button>
+            <button class="source-tab" type="button" role="tab" aria-selected="false"
+              data-source-provider="pt">PT / 迅雷</button>
+          </div>
+
+          <p id="sourceProviderHint" class="source-provider-hint"></p>
+
+          <div id="sourceChannels" class="source-chips" hidden>
+            <button class="source-chip" type="button" data-yt-channel="BBCEarth">BBC Earth</button>
+            <button class="source-chip" type="button" data-yt-channel="PBS">PBS</button>
+            <button class="source-chip" type="button" data-yt-channel="NatGeo">National Geographic</button>
+            <button class="source-chip" type="button" data-yt-channel="NASA">NASA</button>
+            <button class="source-chip" type="button" data-yt-channel="DWDocumentary">DW Documentary</button>
+            <button class="source-chip" type="button" data-yt-channel="FreeDocumentary">Free Documentary</button>
+          </div>
+
+          <div id="sourceSearchWrap">
+            <form id="sourceSearchForm" class="source-search">
+              <input id="sourceKeyword" class="input" type="text"
+                placeholder="搜索纪录片，例如：宇宙、二战、蓝色星球" autocomplete="off" maxlength="120">
+              <button id="sourceSearchBtn" class="button" type="submit">搜索</button>
+            </form>
+            <div class="source-add-row">
+              <input id="sourceUrl" class="input" type="url"
+                placeholder="也可以直接粘贴视频页面链接（支持 Archive、YouTube、B站）" autocomplete="off">
+              <button id="sourceAddUrlBtn" class="button ghost small" type="button">添加链接</button>
+            </div>
+          </div>
+
+          <div id="sourceResults" class="source-results">
+            <div class="empty">选择片源并搜索关键词，或直接粘贴视频链接。</div>
+          </div>
+
+          <div id="sourceHealth" class="source-health" hidden></div>
+
+          <div id="sourcePtPanel" class="source-pt" hidden>
+            <div class="pt-steps">
+              <div><b>1</b><span>用 PT 客户端或迅雷下载纪录片，保存到服务端媒体文件夹。</span></div>
+              <div><b>2</b><span>服务端每 15 秒自动扫描，新视频会进入媒体库和播放队列。</span></div>
+              <div><b>3</b><span>电视端直接播放本地文件，不经过转码，画质取决于下载版本。</span></div>
+            </div>
+            <div class="pt-folder">
+              <span>PT 子目录</span>
+              <code id="ptMediaFolder">读取中…</code>
+              <button id="ptPrepareBtn" class="button small ghost" type="button">创建目录</button>
+              <button id="copyPtFolder" class="button small ghost" type="button">复制路径</button>
+            </div>
+            <p id="ptState" class="pt-note">正在读取目录状态…</p>
+            <p class="pt-note">版权提示：PT 与迅雷片源请仅限个人家庭观看，不要分享或公开传播。4K、杜比版体积较大，注意服务端磁盘空间。</p>
+          </div>
+
+          <div id="sourceSettings" class="source-settings" hidden>
+            <div class="source-settings-head">
+              <strong>登录 Cookie</strong>
+              <p>B站登录后可选 1080p；YouTube 公开视频无需登录，登录仅用于受限内容。Cookie 只保存在服务端，用于 yt-dlp，不会上传。</p>
+            </div>
+            <div class="source-settings-form">
+              <select id="cookieProvider" class="input" aria-label="Cookie 所属片源">
+                <option value="bilibili">B站</option>
+                <option value="youtube">YouTube</option>
+              </select>
+              <input id="cookieValue" class="input" type="text"
+                placeholder="粘贴浏览器请求里的 Cookie 请求头" autocomplete="off" spellcheck="false">
+              <button id="saveCookieBtn" class="button small" type="button">保存</button>
+            </div>
+            <div class="source-login-row">
+              <button id="sourceLoginBtn" class="button small ghost" type="button">浏览器登录</button>
+              <button id="sourceLoginDoneBtn" class="button small ghost" type="button">我已完成登录</button>
+              <span id="sourceLoginHint" class="source-settings-hint"></span>
+            </div>
+            <p id="cookieHint" class="source-settings-hint">正在读取登录状态…</p>
+          </div>
         </div>
       </section>
 
@@ -2361,8 +2729,15 @@
       filters: { excludeKeywords: [], minDuration: 0, maxDuration: 0, skipViewed: false },
       smartConfig: null,
       smartStatus: null,
-      smartReviews: [],
       smartBusy: false,
+      sourceProvider: "archive",
+      sourceResults: [],
+      sourceStatus: null,
+      sourceHealth: null,
+      sourceHealthBusy: false,
+      sourceChannelBusy: false,
+      sourceBusy: false,
+      sourceSearched: false,
       busy: false,
       loginTimer: null,
       toastTimer: null
@@ -2438,7 +2813,7 @@
       if (!verdict) return "";
       const decision = ["allow", "reject", "review"].includes(verdict.decision)
         ? verdict.decision : "review";
-      const labels = { allow: "允许", reject: "拦截", review: "待审" };
+      const labels = { allow: "允许", reject: "拦截", review: "自动复判" };
       const source = String(verdict.source || "").toUpperCase();
       return '<span class="verdict-badge ' + decision + '" title="' +
         escapeHtml(verdict.reason || "") + '">' + labels[decision] +
@@ -2645,7 +3020,6 @@
         nowTitle.textContent = tv.title || "未选择视频";
         nowMeta.textContent = formatClock(tv.position) + " / " + formatClock(tv.duration)
           + (tv.sleepRemaining > 0 ? " · 睡眠剩余 " + Math.ceil(tv.sleepRemaining / 60) + " 分钟" : "");
-        $("#adminMode").value = String(Math.max(0, Math.min(2, Number(tv.mode) || 0)));
         const sleepRemaining = Math.max(0, Number(tv.sleepRemaining) || 0);
         $("#adminSleep").value = sleepRemaining > 0
           ? String(Math.min(90, Math.max(15, Math.ceil(sleepRemaining / 900) * 15)))
@@ -2697,21 +3071,29 @@
       $("#smartMode").value = safe.mode || "balanced";
       $("#smartMinConfidence").value = Number(safe.minConfidence) || 0.8;
       $("#smartMidway").value = Number(safe.midwayPercent) || 55;
-      $("#smartLowWatermark").value = Number(safe.lowWatermark) || 5;
-      $("#smartRefill").value = Number(safe.refillCount) || 2;
+      $("#smartLowWatermark").value = Number(safe.lowWatermark) || 100;
+      $("#smartRefill").value = Number(safe.refillCount) || 10;
       $("#smartMaxCandidates").value = Number(safe.maxCandidates) || 20;
       $("#smartCooldown").value = Number(safe.cooldownDays) || 30;
       $("#smartReplay").value = Number(safe.replayAfterDays) || 90;
       $("#smartBlockedKeywords").value = (safe.blockedKeywords || []).join(", ");
       $("#smartBlockedAuthors").value = (safe.blockedAuthors || []).join(", ");
+      $("#smartTrustedAuthors").value = (safe.trustedAuthors || []).join(", ");
 
       $("#smartProfileName").value = profile.name || "未命名孩子";
+      $("#smartProfileBirthDate").value = profile.birthDate || "";
+      const profileAge = profile.age !== null && profile.age !== undefined
+        ? Number(profile.age)
+        : Math.round(((Number(profile.ageMin) || 0) + (Number(profile.ageMax) || 0)) / 2);
+      $("#smartProfileAge").value = Number.isFinite(profileAge) ? profileAge : "";
+      $("#smartProfileAutoAge").checked = profile.autoAge !== false;
       $("#smartProfileGrade").value = profile.grade || "";
       $("#smartProfileMaxDaily").value = Number(profile.maxDailyMinutes) || 0;
       $("#smartProfileAgeMin").value = Number(profile.ageMin) || 0;
       $("#smartProfileAgeMax").value = Number(profile.ageMax) || 0;
       $("#smartProfileInterests").value = (profile.interests || []).join(", ");
       $("#smartProfileAvoid").value = (profile.avoidTopics || []).join(", ");
+      updateSmartProfileAgePreview();
 
       $("#smartPipelineSearch").value = pipeline.searchFilter || "fast";
       $("#smartPipelineRecommend").value = pipeline.recommendFilter || "fast";
@@ -2742,14 +3124,112 @@
       $("#smartStrongTokens").value = Number(budget.strongTokens) || 200000;
       $("#smartVerdictTtl").value = Number(llm.verdictCacheTtlHours) || 168;
 
-      $("#smartCacheTtl").value = Number(cache.ttlDays) || 7;
+      $("#smartCacheTtl").value = Number(cache.ttlMinutes) || 30;
       $("#smartCacheMaxGb").value = Math.max(1, Math.round(
-        (Number(cache.maxBytes) || 20 * 1024 * 1024 * 1024) / 1024 / 1024 / 1024));
-      $("#smartCacheInterval").value = Number(cache.cleanupIntervalHours) || 6;
+        (Number(cache.maxBytes) || 2 * 1024 ** 3) / 1024 ** 3));
+    }
+
+    function smartAgeFromBirthDate(birthDate, at = new Date()) {
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(birthDate || ""));
+      if (!match) return null;
+      const year = Number(match[1]);
+      const month = Number(match[2]);
+      const day = Number(match[3]);
+      const birth = new Date(year, month - 1, day);
+      if (birth.getFullYear() !== year
+          || birth.getMonth() !== month - 1
+          || birth.getDate() !== day) {
+        return null;
+      }
+      let age = at.getFullYear() - year;
+      const beforeBirthday = at.getMonth() < birth.getMonth()
+        || (at.getMonth() === birth.getMonth() && at.getDate() < birth.getDate());
+      if (beforeBirthday) age -= 1;
+      age = Math.max(0, Math.min(18, age));
+      const birthMonth = birth.getMonth() + 1;
+      const entryYear = year + (birthMonth <= 8 ? 6 : 7);
+      const schoolYear = at.getMonth() + 1 >= 9 ? at.getFullYear() : at.getFullYear() - 1;
+      const grade = schoolYear - entryYear + 1;
+      let gradeLabel = "";
+      if (grade >= 1 && grade <= 6) {
+        gradeLabel = ["一", "二", "三", "四", "五", "六"][grade - 1] + "年级";
+      } else if (grade >= 7 && grade <= 9) {
+        gradeLabel = "初" + ["一", "二", "三"][grade - 7];
+      } else if (grade >= 10 && grade <= 12) {
+        gradeLabel = "高" + ["一", "二", "三"][grade - 10];
+      } else if (grade < 1) {
+        gradeLabel = "学前";
+      }
+      const band = age <= 3 ? "幼儿启蒙"
+        : age <= 6 ? "学前启蒙"
+          : age <= 9 ? "小学低年级"
+            : age <= 12 ? "小学高年级" : "青少年";
+      return {
+        age,
+        ageMin: Math.max(0, age - 1),
+        ageMax: Math.min(18, age + 1),
+        grade: gradeLabel,
+        band
+      };
+    }
+
+    function updateSmartProfileAgePreview() {
+      const auto = $("#smartProfileAutoAge").checked;
+      const birthDate = $("#smartProfileBirthDate").value;
+      const birthPreview = smartAgeFromBirthDate(birthDate);
+      const ageInput = $("#smartProfileAge");
+      const ageValue = Number(ageInput.value);
+      const hasAge = ageInput.value !== "" && Number.isFinite(ageValue);
+      const age = hasAge ? Math.max(0, Math.min(18, Math.round(ageValue))) : null;
+      const band = age === null ? "" : age <= 3 ? "幼儿启蒙"
+        : age <= 6 ? "学前启蒙"
+          : age <= 9 ? "小学低年级"
+            : age <= 12 ? "小学高年级" : "青少年";
+      const preview = birthPreview || (age === null ? null : {
+        age,
+        ageMin: Math.max(0, age - 1),
+        ageMax: Math.min(18, age + 1),
+        grade: "",
+        band
+      });
+      const minInput = $("#smartProfileAgeMin");
+      const maxInput = $("#smartProfileAgeMax");
+      const gradeInput = $("#smartProfileGrade");
+      const hint = $("#smartProfileAgeHint");
+      const autoActive = auto && Boolean(preview);
+      if (autoActive) {
+        minInput.value = preview.ageMin;
+        maxInput.value = preview.ageMax;
+        if (birthPreview) gradeInput.value = preview.grade;
+      }
+      minInput.disabled = autoActive;
+      maxInput.disabled = autoActive;
+      gradeInput.readOnly = autoActive && Boolean(birthPreview);
+      ageInput.disabled = autoActive && Boolean(birthPreview);
+      if (birthDate && !birthPreview) {
+        hint.textContent = "生日格式不正确";
+      } else if (!auto) {
+        hint.textContent = "自动调整已关闭，年龄范围手动维护";
+      } else if (birthPreview) {
+        hint.textContent = "当前 " + preview.age + " 岁 · " + preview.band + " · "
+          + preview.grade + "（推荐 " + preview.ageMin + "-" + preview.ageMax + " 岁）";
+      } else if (preview) {
+        hint.textContent = "当前 " + preview.age + " 岁 · " + preview.band
+          + "（推荐 " + preview.ageMin + "-" + preview.ageMax + " 岁）· 填生日可自动更新年级";
+      } else {
+        hint.textContent = "填写年龄或生日后自动计算推荐档位";
+      }
     }
 
     function readSmartForm() {
       const currentProfile = (state.smartConfig && state.smartConfig.profile) || {};
+      const autoAge = $("#smartProfileAutoAge").checked;
+      const birthDate = $("#smartProfileBirthDate").value;
+      const agePreview = smartAgeFromBirthDate(birthDate);
+      const ageValue = Number($("#smartProfileAge").value);
+      const manualAge = $("#smartProfileAge").value !== "" && Number.isFinite(ageValue)
+        ? Math.max(0, Math.min(18, Math.round(ageValue)))
+        : null;
       const fast = {
         baseUrl: $("#smartFastBaseUrl").value.trim(),
         model: $("#smartFastModel").value.trim(),
@@ -2773,6 +3253,10 @@
       const profile = {
         id: currentProfile.id || "profile-grade3",
         name: $("#smartProfileName").value.trim() || "未命名孩子",
+        birthDate,
+        autoAge,
+        autoGrade: autoAge,
+        age: autoAge && agePreview ? agePreview.age : manualAge,
         ageMin: Math.round(clampSmartNumber($("#smartProfileAgeMin").value, 0, 18, 8)),
         ageMax: Math.round(clampSmartNumber($("#smartProfileAgeMax").value, 0, 18, 9)),
         grade: $("#smartProfileGrade").value.trim(),
@@ -2791,14 +3275,15 @@
         autoRecommend: $("#smartAutoRecommend").checked,
         mode: $("#smartMode").value,
         midwayPercent: Math.round(clampSmartNumber($("#smartMidway").value, 10, 95, 55)),
-        lowWatermark: Math.round(clampSmartNumber($("#smartLowWatermark").value, 1, 30, 5)),
-        refillCount: Math.round(clampSmartNumber($("#smartRefill").value, 1, 5, 2)),
+        lowWatermark: Math.round(clampSmartNumber($("#smartLowWatermark").value, 1, 1000, 100)),
+        refillCount: Math.round(clampSmartNumber($("#smartRefill").value, 1, 20, 10)),
         maxCandidates: Math.round(clampSmartNumber($("#smartMaxCandidates").value, 5, 50, 20)),
         cooldownDays: Math.round(clampSmartNumber($("#smartCooldown").value, 1, 365, 30)),
         replayAfterDays: Math.round(clampSmartNumber($("#smartReplay").value, 1, 365, 90)),
         minConfidence: clampSmartNumber($("#smartMinConfidence").value, 0.5, 1, 0.8),
         blockedKeywords: splitSmartList($("#smartBlockedKeywords").value),
         blockedAuthors: splitSmartList($("#smartBlockedAuthors").value),
+        trustedAuthors: splitSmartList($("#smartTrustedAuthors").value),
         profile,
         pipeline: {
           searchFilter: $("#smartPipelineSearch").value,
@@ -2817,9 +3302,8 @@
           verdictCacheTtlHours: Math.round(clampSmartNumber($("#smartVerdictTtl").value, 1, 720, 168))
         },
         cache: {
-          ttlDays: Math.round(clampSmartNumber($("#smartCacheTtl").value, 1, 90, 7)),
-          maxBytes: Math.round(clampSmartNumber($("#smartCacheMaxGb").value, 1, 1024, 20) * 1024 * 1024 * 1024),
-          cleanupIntervalHours: Math.round(clampSmartNumber($("#smartCacheInterval").value, 1, 168, 6))
+          ttlMinutes: Math.round(clampSmartNumber($("#smartCacheTtl").value, 5, 1440, 30)),
+          maxBytes: Math.round(clampSmartNumber($("#smartCacheMaxGb").value, 1, 1024, 2) * 1024 ** 3)
         }
       };
     }
@@ -2858,8 +3342,6 @@
       $("#smartLastRecommend").textContent = status.lastRecommendationAt
         ? "上次：" + (status.lastRecommendation || "已推荐")
         : "尚未推荐";
-      $("#smartReviewCount").textContent = String(
-        state.smartReviews.length || status.pendingReviews || 0);
       $("#smartCacheBytes").textContent = formatBytes(cache.bytes);
       $("#smartCacheEntries").textContent = (cache.entries || 0) + " 个文件";
       $("#smartCacheOldest").textContent = cache.oldestAt
@@ -2879,56 +3361,6 @@
       }
     }
 
-    function renderSmartReviews() {
-      const node = $("#smartReviewList");
-      const reviews = state.smartReviews || [];
-      const suggested = reviews.filter(review =>
-        review.verdict && review.verdict.modelDecision === "allow");
-      $("#smartReviewCount").textContent = String(reviews.length);
-      const approveButton = $("#smartApproveSuggested");
-      approveButton.textContent = "通过建议项 (" + suggested.length + ")";
-      approveButton.disabled = suggested.length === 0;
-      if (!reviews.length) {
-        node.innerHTML = '<div class="empty">没有待审内容。<br>模型拿不准时会自动放到这里。</div>';
-        return;
-      }
-      node.innerHTML = reviews.map(review => {
-        const item = review.item || {};
-        const verdict = review.verdict || {};
-        const cover = item.cover
-          ? '<img loading="lazy" src="' + escapeHtml(item.cover) + '" alt="">' : "";
-        const suggestedBadge = verdict.modelDecision === "allow"
-          ? '<span class="verdict-badge allow">建议通过</span>' : "";
-        return '<div class="review-card">' +
-          '<div class="review-cover">' + cover + "</div>" +
-          "<div>" +
-            '<div class="review-title">' + escapeHtml(item.title || "未命名视频") + "</div>" +
-            '<div class="review-meta">' + escapeHtml(item.author || "未知作者") +
-              " · " + escapeHtml(formatTime(review.createdAt)) + " " +
-              verdictBadgeHtml(verdict) + " " + suggestedBadge + "</div>" +
-            '<div class="review-reason">' +
-              escapeHtml(verdict.reason || "模型建议人工确认") + "</div>" +
-          "</div>" +
-          '<div class="review-actions">' +
-            '<button class="button small" type="button" data-review-approve="' +
-              escapeHtml(review.id) + '">通过</button>' +
-            '<button class="button small danger" type="button" data-review-reject="' +
-              escapeHtml(review.id) + '">拒绝</button>' +
-          "</div>" +
-        "</div>";
-      }).join("");
-    }
-
-    async function loadSmartReviews() {
-      try {
-        const data = await api("/api/smart/review?status=pending&limit=100");
-        state.smartReviews = data.reviews || [];
-        renderSmartReviews();
-      } catch {
-        // Keep the last review list on transient errors.
-      }
-    }
-
     function setSmartTab(tab) {
       document.querySelectorAll(".smart-tab").forEach(button => {
         const active = button.dataset.smartTab === tab;
@@ -2938,7 +3370,6 @@
       document.querySelectorAll(".smart-panel").forEach(panel => {
         panel.classList.toggle("active", panel.dataset.smartPanel === tab);
       });
-      if (tab === "review") loadSmartReviews();
     }
 
     async function saveSmartConfig() {
@@ -2957,7 +3388,7 @@
         state.smartConfig = data.config || config;
         setSmartForm(state.smartConfig);
         toast("智能推荐设置已保存", "ok");
-        await Promise.all([loadSmartStatus(), loadSmartReviews()]);
+        await Promise.all([loadSmartStatus()]);
       } catch (error) {
         toast("保存失败：" + error.message, "error");
       } finally {
@@ -3017,54 +3448,17 @@
         if (result.ok === false) {
           toast("推荐未执行：" + (result.message || result.reason || "未知原因"), "error");
         } else if (result.added) {
-          toast("已补充 " + result.added + " 条，待审 " + (result.pending || 0) + " 条", "ok");
+          toast("已补充 " + result.added + " 条，后台重试 " + (result.pending || 0) + " 条", "ok");
         } else {
           toast("没有找到合适的新内容", "error");
         }
-        await Promise.all([loadPlaylist(), loadSmartStatus(), loadSmartReviews()]);
+        await Promise.all([loadPlaylist(), loadSmartStatus()]);
       } catch (error) {
         toast("推荐失败：" + error.message, "error");
       } finally {
         state.smartBusy = false;
         button.disabled = false;
         button.textContent = old;
-      }
-    }
-
-    async function decideReview(id, decision) {
-      const note = prompt(
-        decision === "approved" ? "通过备注（可留空）" : "拒绝原因（可留空）", "");
-      if (note === null) return;
-      try {
-        await api("/api/smart/review/" + encodeURIComponent(id), {
-          method: "POST",
-          body: JSON.stringify({ decision, note })
-        });
-        toast(decision === "approved" ? "已通过并加入队列" : "已拒绝", "ok");
-        await Promise.all([loadSmartReviews(), loadSmartStatus(), loadPlaylist()]);
-      } catch (error) {
-        toast("处理失败：" + error.message, "error");
-      }
-    }
-
-    async function batchReview(decision, ids) {
-      if (!ids.length) {
-        toast("没有可处理的内容", "error");
-        return;
-      }
-      const label = decision === "approved" ? "通过" : "拒绝";
-      if (!confirm("确定要" + label + "选中的 " + ids.length + " 条内容吗？")) return;
-      try {
-        const data = await api("/api/smart/review/batch", {
-          method: "POST",
-          body: JSON.stringify({ decision, ids })
-        });
-        const count = decision === "approved" ? data.approved : data.rejected;
-        toast("已" + label + " " + count + " 条" +
-          (data.failed && data.failed.length ? "，跳过 " + data.failed.length + " 条" : ""), "ok");
-        await Promise.all([loadSmartReviews(), loadSmartStatus(), loadPlaylist()]);
-      } catch (error) {
-        toast("批量处理失败：" + error.message, "error");
       }
     }
 
@@ -3114,9 +3508,9 @@
             '<div class="result-title">' + escapeHtml(item.title || "未命名视频") + "</div>" +
             '<div class="result-foot"><span>#' + (index + 1) + " · " + formatDuration(item.duration) + "</span>" +
               '<div class="result-actions">' + verdictBadgeHtml(item.verdict) +
-              '<button class="button small ghost" type="button" data-add="' + escapeHtml(item.id) + '">' +
-                (!item.verdict || item.verdict.decision === "allow" ? "加入队列" : "强制加入") +
-              "</button></div>" +
+              (item.verdict?.decision === "allow" ?
+                '<button class="button small ghost" type="button" data-add="' + escapeHtml(item.id) + '">加入片库</button>' : "") +
+              "</div>" +
             "</div>" +
           "</div>" +
         "</article>"
@@ -3247,7 +3641,7 @@
         ready: "已就绪",
         downloading: "下载中",
         queued: "排队中",
-        pending: "待下载",
+        pending: "在线",
         error: "失败"
       };
       return '<span class="media-badge ' + escapeHtml(status || "pending") + '">' +
@@ -3284,6 +3678,7 @@
       if (link.size) meta.push(formatBytes(link.size));
       if (link.enabled && link.total > 0 && status === "downloading") meta.push(progress + "%");
       meta.push(link.ext ? link.ext.toUpperCase() : "直链");
+      if (sourceLabel(link.source)) meta.unshift(sourceLabel(link.source));
       return '<div class="media-row">' +
         "<div>" +
           '<div class="media-title">' + escapeHtml(link.title || link.url || "未命名视频") + "</div>" +
@@ -3305,10 +3700,6 @@
             : "") +
           '<button class="play-button" type="button" data-link-toggle="' +
             escapeHtml(link.id) + '">' + (link.enabled ? "停用" : "启用") + "</button>" +
-          (link.enabled
-            ? '<button class="play-button" type="button" data-link-download="' +
-              escapeHtml(link.id) + '">' + (status === "error" ? "重试" : "下载") + "</button>"
-            : "") +
           '<button class="icon-button" type="button" title="删除" data-link-delete="' +
             escapeHtml(link.id) + '">×</button>' +
         "</div>" +
@@ -3324,6 +3715,22 @@
       scanState.textContent = media.lastScanAt
         ? "上次扫描 " + formatTime(media.lastScanAt) : "尚未扫描";
       scanState.classList.toggle("error", Boolean(media.scanError));
+      const ptFolder = $("#ptMediaFolder");
+      const ptInfo = (state.sourceStatus && state.sourceStatus.pt) || null;
+      if (ptFolder) {
+        ptFolder.textContent = ptInfo
+          ? ptInfo.subfolder : (media.folder || "未配置");
+      }
+      const ptState = $("#ptState");
+      if (ptState) {
+        ptState.textContent = ptInfo
+          ? (ptInfo.exists
+            ? "目录已就绪。把 PT 或迅雷的下载目录指向这里，新文件会在 15 秒内入库。"
+            : "目录尚未创建，点击“创建目录”后即可使用。")
+          : "正在读取目录状态…";
+      }
+      const ptPrepare = $("#ptPrepareBtn");
+      if (ptPrepare) ptPrepare.hidden = Boolean(ptInfo && ptInfo.exists);
       const errorNode = $("#mediaScanError");
       errorNode.hidden = !media.scanError;
       errorNode.textContent = media.scanError ? "扫描失败：" + media.scanError : "";
@@ -3444,6 +3851,427 @@
       }
     }
 
+    const SOURCE_LABELS = {
+      archive: "Archive",
+      youtube: "YouTube",
+      bilibili: "B站",
+      pt: "PT / 迅雷"
+    };
+
+    const SOURCE_EMPTY = {
+      archive: "没有找到匹配的 Archive 条目。换个关键词试试，例如 nature documentary。",
+      youtube: "没有找到 YouTube 结果。可以换个关键词，或直接粘贴视频链接。",
+      bilibili: "没有找到 B站结果。可以粘贴视频链接直接添加。"
+    };
+
+    const SOURCE_HINTS = {
+      archive: "公版纪录片与教育片。加入队列后由 APP 缓存。",
+      youtube: "支持官方频道浏览和关键词搜索。加入队列后由 APP 缓存。",
+      bilibili: "搜索走纪录片分区，失败时自动回退到全站。登录后可获取更高画质。",
+      pt: "PT 和迅雷由你自己的客户端下载，保存到媒体文件夹的 PT 子目录，服务端自动扫描入库。"
+    };
+
+    function sourceLabel(source) {
+      return SOURCE_LABELS[source] || "";
+    }
+
+    function formatViews(value) {
+      const count = Number(value) || 0;
+      if (count >= 100000000) {
+        return (count / 100000000).toFixed(1).replace(/\.0$/, "") + "亿";
+      }
+      if (count >= 10000) {
+        return (count / 10000).toFixed(1).replace(/\.0$/, "") + "万";
+      }
+      return String(count);
+    }
+
+    function setSourceProvider(provider) {
+      const next = ["archive", "youtube", "bilibili", "pt"].includes(provider)
+        ? provider : "archive";
+      state.sourceProvider = next;
+      document.querySelectorAll("[data-source-provider]").forEach(button => {
+        const active = button.dataset.sourceProvider === next;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      const isPt = next === "pt";
+      $("#sourceSearchWrap").hidden = isPt;
+      $("#sourceResults").hidden = isPt;
+      $("#sourcePtPanel").hidden = !isPt;
+      $("#sourceProviderHint").textContent = SOURCE_HINTS[next] || "";
+      $("#sourceChannels").hidden = next !== "youtube";
+      if (next !== "youtube") {
+        document.querySelectorAll("[data-yt-channel]").forEach(chip => {
+          chip.classList.remove("active");
+        });
+      }
+      if (!isPt) {
+        state.sourceResults = [];
+        state.sourceSearched = false;
+        renderSourceResults();
+      }
+    }
+
+    function renderSourceResults(errorMessage) {
+      const node = $("#sourceResults");
+      if (state.sourceProvider === "pt") {
+        node.innerHTML = "";
+        return;
+      }
+      if (errorMessage) {
+        node.innerHTML = '<div class="empty">' + escapeHtml(errorMessage) + "</div>";
+        return;
+      }
+      if (!state.sourceResults.length) {
+        node.innerHTML = '<div class="empty">' +
+          escapeHtml(state.sourceSearched
+            ? (SOURCE_EMPTY[state.sourceProvider] || "换个关键词再试一次。")
+            : "选择片源并搜索关键词，或直接粘贴视频链接。") +
+        "</div>";
+        return;
+      }
+      node.innerHTML = state.sourceResults.map(item => {
+        const meta = [];
+        if (item.author) meta.push(item.author);
+        if (item.views) meta.push(formatViews(item.views) + " 次观看");
+        if (item.year) meta.push(String(item.year));
+        return '<article class="source-result">' +
+          coverHtml(item, "cover source-cover") +
+          '<div class="source-body">' +
+            '<div class="source-title" title="' + escapeHtml(item.title || "") + '">' +
+              escapeHtml(item.title || "未命名视频") + "</div>" +
+            '<div class="source-meta">' +
+              escapeHtml(meta.join(" · ") || "暂无信息") + "</div>" +
+            '<div class="source-result-actions">' +
+              '<span class="source-badge ' + escapeHtml(item.provider || "") + '">' +
+                escapeHtml(sourceLabel(item.provider) || "片源") + "</span>" +
+              '<button class="button small ghost" type="button" data-source-add="' +
+                escapeHtml(item.id) + '">加入队列</button>' +
+            "</div>" +
+          "</div>" +
+        "</article>";
+      }).join("");
+    }
+
+    async function searchSources(event) {
+      event.preventDefault();
+      if (state.sourceBusy) return;
+      const keyword = $("#sourceKeyword").value.trim();
+      if (!keyword) {
+        toast("请输入搜索关键词", "error");
+        return;
+      }
+      state.sourceBusy = true;
+      const button = $("#sourceSearchBtn");
+      const old = button.textContent;
+      button.disabled = true;
+      button.innerHTML = '<span class="spin"></span>搜索中';
+      $("#sourceResults").innerHTML = '<div class="empty">正在搜索 ' +
+        escapeHtml(sourceLabel(state.sourceProvider) || "片源") + "，请稍候…</div>";
+      try {
+        const data = await api("/api/sources/search?provider=" +
+          encodeURIComponent(state.sourceProvider) + "&q=" + encodeURIComponent(keyword));
+        state.sourceResults = data.results || [];
+        state.sourceSearched = true;
+        renderSourceResults();
+        if (state.sourceResults.length) {
+          toast("找到 " + state.sourceResults.length + " 条结果", "ok");
+        }
+      } catch (error) {
+        state.sourceResults = [];
+        renderSourceResults("搜索失败：" + error.message);
+        toast("搜索失败：" + error.message, "error");
+      } finally {
+        state.sourceBusy = false;
+        button.disabled = false;
+        button.textContent = old;
+      }
+    }
+
+    async function addSourceResult(id, button) {
+      const item = state.sourceResults.find(entry => entry.id === id);
+      if (!item) return;
+      if (button) {
+        button.disabled = true;
+        button.textContent = "添加中";
+      }
+      try {
+        const data = await api("/api/sources/add", {
+          method: "POST",
+          body: JSON.stringify({
+            provider: item.provider,
+            id: item.id,
+            title: item.title,
+            pageUrl: item.pageUrl,
+            cover: item.cover,
+            author: item.author,
+            description: item.description,
+            duration: item.duration
+          })
+        });
+        state.media = data.media || state.media;
+        state.playlist = data.items || state.playlist;
+        renderMedia();
+        renderPlaylist();
+        toast("已加入队列，服务端开始准备视频", "ok");
+        if (button) {
+          button.textContent = "已加入";
+          setTimeout(() => {
+            button.disabled = false;
+            button.textContent = "加入队列";
+          }, 2000);
+        }
+      } catch (error) {
+        toast("添加失败：" + error.message, "error");
+        if (button) {
+          button.disabled = false;
+          button.textContent = "加入队列";
+        }
+      }
+    }
+
+    function detectSourceProvider(url) {
+      if (/archive\.org/i.test(url)) return "archive";
+      if (/youtube\.com|youtu\.be/i.test(url)) return "youtube";
+      if (/bilibili\.com|b23\.tv/i.test(url)) return "bilibili";
+      return "";
+    }
+
+    async function addSourceByUrl() {
+      const input = $("#sourceUrl");
+      const url = input.value.trim();
+      if (!/^https?:\/\//i.test(url)) {
+        toast("请输入有效的视频页面链接", "error");
+        return;
+      }
+      const provider = detectSourceProvider(url) || state.sourceProvider;
+      if (provider === "pt") {
+        toast("请先选择 Archive、YouTube 或 B站，再粘贴链接", "error");
+        return;
+      }
+      const button = $("#sourceAddUrlBtn");
+      button.disabled = true;
+      button.innerHTML = '<span class="spin"></span>解析中';
+      try {
+        const data = await api("/api/sources/add", {
+          method: "POST",
+          body: JSON.stringify({ provider, url, pageUrl: url })
+        });
+        state.media = data.media || state.media;
+        state.playlist = data.items || state.playlist;
+        renderMedia();
+        renderPlaylist();
+        input.value = "";
+        toast("视频已加入队列，正在准备播放", "ok");
+      } catch (error) {
+        toast("添加失败：" + error.message, "error");
+      } finally {
+        button.disabled = false;
+        button.textContent = "添加链接";
+      }
+    }
+
+    async function loadSourceStatus() {
+      try {
+        state.sourceStatus = await api("/api/sources/status");
+        renderSourceStatus();
+      } catch {
+        state.sourceStatus = null;
+        const node = $("#sourceToolState");
+        node.textContent = "片源模块未就绪";
+        node.classList.add("error");
+        $("#cookieHint").textContent = "服务端尚未加载片源模块，请重启服务端。";
+      }
+    }
+
+    function renderSourceStatus() {
+      const node = $("#sourceToolState");
+      const status = state.sourceStatus;
+      if (!status) {
+        node.textContent = "片源模块未就绪";
+        node.classList.add("error");
+        return;
+      }
+      const tools = status.tools || {};
+      const missing = [];
+      if (!tools.ytdlp) missing.push("yt-dlp");
+      if (!tools.ffmpeg) missing.push("ffmpeg");
+      node.classList.toggle("error", missing.length > 0);
+      node.textContent = missing.length
+        ? "缺少 " + missing.join("、") + "，YouTube / B站下载不可用"
+        : "yt-dlp " + (tools.ytdlp || "") + " · ffmpeg 就绪";
+      const cookies = status.cookies || {};
+      $("#cookieHint").textContent = "当前状态：B站 " +
+        (cookies.bilibili ? "已设置 Cookie" : "未登录") +
+        " · YouTube " + (cookies.youtube ? "已设置 Cookie" : "未登录");
+      if (state.media) renderMedia();
+    }
+
+    async function loadYoutubeChannel(handle, chip) {
+      if (state.sourceChannelBusy) return;
+      state.sourceChannelBusy = true;
+      document.querySelectorAll("[data-yt-channel]").forEach(button => {
+        button.classList.toggle("active", button === chip);
+      });
+      $("#sourceResults").innerHTML = '<div class="empty">正在读取官方频道，请稍候…</div>';
+      try {
+        const data = await api("/api/sources/youtube/channel?handle=" +
+          encodeURIComponent(handle));
+        state.sourceResults = data.results || [];
+        state.sourceSearched = true;
+        renderSourceResults();
+        if (data.title) toast("已读取 " + data.title, "ok");
+      } catch (error) {
+        state.sourceResults = [];
+        renderSourceResults("频道读取失败：" + error.message);
+        toast("频道读取失败：" + error.message, "error");
+      } finally {
+        state.sourceChannelBusy = false;
+      }
+    }
+
+    async function runSourceHealth() {
+      if (state.sourceHealthBusy) return;
+      state.sourceHealthBusy = true;
+      const panel = $("#sourceHealth");
+      const button = $("#sourceHealthBtn");
+      panel.hidden = false;
+      panel.innerHTML = '<div class="health-item"><div class="health-head">' +
+        '正在测试四个片源…</div></div>';
+      button.disabled = true;
+      button.textContent = "测试中…";
+      try {
+        state.sourceHealth = await api("/api/sources/health");
+        renderSourceHealth();
+        toast(state.sourceHealth.ok
+          ? "四个片源都可以连通" : "部分片源不可用，请看测试结果",
+          state.sourceHealth.ok ? "ok" : "error");
+      } catch (error) {
+        panel.innerHTML = '<div class="health-item bad">' +
+          '<div class="health-head">测试失败</div>' +
+          '<div class="health-msg">' + escapeHtml(error.message) + "</div></div>";
+        toast("测试失败：" + error.message, "error");
+      } finally {
+        state.sourceHealthBusy = false;
+        button.disabled = false;
+        button.textContent = "测试连接";
+      }
+    }
+
+    function renderSourceHealth() {
+      const data = state.sourceHealth;
+      const panel = $("#sourceHealth");
+      if (!data) {
+        panel.hidden = true;
+        return;
+      }
+      panel.hidden = false;
+      const providers = data.providers || {};
+      panel.innerHTML = ["archive", "youtube", "bilibili", "pt"].map(id => {
+        const item = providers[id] || {};
+        return '<div class="health-item ' + (item.ok ? "ok" : "bad") + '">' +
+          '<div class="health-head"><span>' +
+            escapeHtml(sourceLabel(id) || id) + '</span>' +
+            '<span class="health-dot"></span></div>' +
+          '<div class="health-msg">' +
+            escapeHtml(item.message || (item.ok ? "可用" : "不可用")) +
+            (item.latency ? " · " + item.latency + "ms" : "") +
+          "</div></div>";
+      }).join("");
+    }
+
+    async function sourceLogin() {
+      const provider = $("#cookieProvider").value;
+      const button = $("#sourceLoginBtn");
+      button.disabled = true;
+      button.textContent = "打开中…";
+      try {
+        const data = await api("/api/sources/login", {
+          method: "POST",
+          body: JSON.stringify({ provider })
+        });
+        $("#sourceLoginHint").textContent =
+          "已打开 " + (sourceLabel(provider) || "平台") +
+          " 登录页。请在服务端弹出的 Chrome 窗口里完成登录，再点“我已完成登录”。";
+        toast("登录窗口已打开", "ok");
+      } catch (error) {
+        $("#sourceLoginHint").textContent = "打开登录页失败：" + error.message;
+        toast("打开登录页失败：" + error.message, "error");
+      } finally {
+        button.disabled = false;
+        button.textContent = "浏览器登录";
+      }
+    }
+
+    async function sourceLoginDone() {
+      const provider = $("#cookieProvider").value;
+      const button = $("#sourceLoginDoneBtn");
+      button.disabled = true;
+      button.textContent = "检测中…";
+      try {
+        const data = await api("/api/sources/login/done", {
+          method: "POST",
+          body: JSON.stringify({ provider })
+        });
+        state.sourceStatus = data.status || state.sourceStatus;
+        renderSourceStatus();
+        $("#sourceLoginHint").textContent =
+          (sourceLabel(provider) || "平台") + " 登录状态已保存，可重新测试连接。";
+        toast("登录状态已保存", "ok");
+      } catch (error) {
+        $("#sourceLoginHint").textContent = "未检测到登录：" + error.message;
+        toast("未检测到登录：" + error.message, "error");
+      } finally {
+        button.disabled = false;
+        button.textContent = "我已完成登录";
+      }
+    }
+
+    async function preparePtFolder() {
+      const button = $("#ptPrepareBtn");
+      button.disabled = true;
+      button.textContent = "创建中…";
+      try {
+        const data = await api("/api/sources/pt/prepare", { method: "POST" });
+        $("#ptMediaFolder").textContent = data.subfolder || "";
+        $("#ptState").textContent = "目录已创建。把 PT 或迅雷的下载目录指向这里即可。";
+        button.hidden = true;
+        toast("PT 目录已创建", "ok");
+      } catch (error) {
+        toast("创建失败：" + error.message, "error");
+      } finally {
+        button.disabled = false;
+        button.textContent = "创建目录";
+      }
+    }
+
+    async function saveSourceCookie() {
+      const provider = $("#cookieProvider").value;
+      const cookie = $("#cookieValue").value.trim();
+      if (!cookie && !confirm("清空 " + (sourceLabel(provider) || "该平台") + " 的 Cookie？")) {
+        return;
+      }
+      const button = $("#saveCookieBtn");
+      button.disabled = true;
+      button.textContent = "保存中";
+      try {
+        const data = await api("/api/sources/cookie", {
+          method: "POST",
+          body: JSON.stringify({ provider, cookie })
+        });
+        state.sourceStatus = data.status || state.sourceStatus;
+        renderSourceStatus();
+        $("#cookieValue").value = "";
+        toast(cookie ? "Cookie 已保存" : "Cookie 已清除", "ok");
+      } catch (error) {
+        toast("保存失败：" + error.message, "error");
+      } finally {
+        button.disabled = false;
+        button.textContent = "保存";
+      }
+    }
+
     async function doSearch(event) {
       event.preventDefault();
       if (state.busy) return;
@@ -3479,20 +4307,14 @@
     }
 
     async function addItem(id) {
-      const item = state.results.find(entry => entry.id === id);
-      const blocked = item && item.verdict && item.verdict.decision !== "allow";
-      if (blocked && !confirm("该内容未通过智能审核，仍要强制加入队列吗？\n\n" +
-        (item.verdict.reason || "模型建议人工确认"))) {
-        return;
-      }
       try {
         const data = await api("/api/playlist/add", {
           method: "POST",
-          body: JSON.stringify({ id, deviceId: state.deviceId || undefined, force: Boolean(blocked) })
+          body: JSON.stringify({ id, deviceId: state.deviceId || undefined })
         });
         state.playlist = data.items || state.playlist;
         renderPlaylist();
-        toast(blocked ? "已强制加入播放队列" : "已加入播放队列", "ok");
+        toast("已加入片库", "ok");
       } catch (error) {
         toast("添加失败：" + error.message, "error");
       }
@@ -3618,6 +4440,7 @@
         state.defaultKeywords = data.defaultKeywords || [];
         $("#goalMinutes").value = Number(data.dailyGoalMinutes) || 0;
         $("#goalPause").checked = Boolean(data.dailyGoalPause);
+        renderSchedule(data.schedule || {});
         renderAuto();
         renderFilters();
         renderDefaultKeywords();
@@ -3692,6 +4515,61 @@
         toast("每日目标已保存", "ok");
       } catch (error) {
         toast("保存失败：" + error.message, "error");
+      }
+    }
+
+    function renderSchedule(schedule) {
+      $("#scheduleEnabled").checked = Boolean(schedule.enabled);
+      $("#scheduleWeekdayStart").value = schedule.weekdayStart || "17:00";
+      $("#scheduleWeekdayEnd").value = schedule.weekdayEnd || "20:30";
+      $("#scheduleWeekendStart").value = schedule.weekendStart || "08:00";
+      $("#scheduleWeekendEnd").value = schedule.weekendEnd || "20:30";
+      $("#scheduleBedtime").value = schedule.bedtime || "21:00";
+      $("#scheduleHardStop").checked = schedule.hardStop !== false;
+      const unlockedUntil = Number(schedule.unlockedUntil) || 0;
+      $("#scheduleHint").textContent = unlockedUntil > Date.now()
+        ? "已临时延长至 " + new Date(unlockedUntil).toLocaleTimeString("zh-CN", {
+            hour: "2-digit", minute: "2-digit"
+          })
+        : schedule.enabled ? "时段外将停止播放" : "当前未启用观看时段";
+      $("#scheduleUnlockBtn").disabled = !schedule.enabled;
+    }
+
+    function readSchedule() {
+      return {
+        enabled: $("#scheduleEnabled").checked,
+        weekdayStart: $("#scheduleWeekdayStart").value || "17:00",
+        weekdayEnd: $("#scheduleWeekdayEnd").value || "20:30",
+        weekendStart: $("#scheduleWeekendStart").value || "08:00",
+        weekendEnd: $("#scheduleWeekendEnd").value || "20:30",
+        bedtime: $("#scheduleBedtime").value || "21:00",
+        hardStop: $("#scheduleHardStop").checked
+      };
+    }
+
+    async function saveSchedule() {
+      try {
+        const data = await api("/api/config", {
+          method: "POST",
+          body: JSON.stringify({ schedule: readSchedule() })
+        });
+        renderSchedule(data.config.schedule || {});
+        toast("观看时段已保存", "ok");
+      } catch (error) {
+        toast("保存失败：" + error.message, "error");
+      }
+    }
+
+    async function unlockSchedule() {
+      try {
+        const data = await api("/api/schedule/unlock", {
+          method: "POST",
+          body: JSON.stringify({ minutes: 30 })
+        });
+        renderSchedule(data.schedule || {});
+        toast("已延长 30 分钟", "ok");
+      } catch (error) {
+        toast("延长失败：" + error.message, "error");
       }
     }
 
@@ -3777,18 +4655,17 @@
         sendCommand(button.dataset.command, value === undefined ? undefined : Number(value));
       });
     });
-    $("#adminMode").addEventListener("change", event => {
-      sendCommand("setMode", Number(event.target.value));
-    });
     $("#adminSleep").addEventListener("change", event => {
       sendCommand("setSleepTimer", Number(event.target.value));
     });
     $("#refreshBtn").addEventListener("click", () => Promise.all([
       loadStatus(), loadPlaylist(), loadConfig(), loadDevices(),
-      loadMedia(), loadSmartStatus(), loadSmartReviews()
+      loadMedia(), loadSmartStatus()
     ]));
     $("#clearBtn").addEventListener("click", clearPlaylist);
     $("#saveGoalBtn").addEventListener("click", saveGoal);
+    $("#saveScheduleBtn").addEventListener("click", saveSchedule);
+    $("#scheduleUnlockBtn").addEventListener("click", unlockSchedule);
     $("#loginBtn").addEventListener("click", openLoginModal);
     $("#loginBtnInline").addEventListener("click", openLoginModal);
     $("#openLoginBtn").addEventListener("click", openLogin);
@@ -3867,11 +4744,6 @@
           link && link.enabled ? "媒体链接已停用" : "媒体链接已启用");
         return;
       }
-      const download = event.target.closest("[data-link-download]");
-      if (download) {
-        updateMediaLink(download.dataset.linkDownload, { download: true }, "已重新开始下载");
-        return;
-      }
       const remove = event.target.closest("[data-link-delete]");
       if (remove) deleteMediaLink(remove.dataset.linkDelete);
     });
@@ -3938,58 +4810,47 @@
     document.querySelectorAll("[data-smart-tab]").forEach(button => {
       button.addEventListener("click", () => setSmartTab(button.dataset.smartTab));
     });
+    $("#smartProfileBirthDate").addEventListener("change", updateSmartProfileAgePreview);
+    $("#smartProfileAutoAge").addEventListener("change", updateSmartProfileAgePreview);
     $("#smartSaveBtn").addEventListener("click", saveSmartConfig);
     $("#smartRecommendBtn").addEventListener("click", recommendNow);
     $("#smartTestFast").addEventListener("click", () => testSmartLlm("fast"));
     $("#smartTestStrong").addEventListener("click", () => testSmartLlm("strong"));
-    $("#smartRefreshReviews").addEventListener("click", loadSmartReviews);
-    $("#smartApproveSuggested").addEventListener("click", () => {
-      const ids = (state.smartReviews || [])
-        .filter(review => review.verdict && review.verdict.modelDecision === "allow")
-        .map(review => review.id);
-      batchReview("approved", ids);
+    document.querySelectorAll("[data-source-provider]").forEach(button => {
+      button.addEventListener("click", () => setSourceProvider(button.dataset.sourceProvider));
     });
-    $("#smartRecheckPage").addEventListener("click", async () => {
-      const ids = (state.smartReviews || []).map(review => review.id);
-      if (!ids.length) {
-        toast("没有可复审的内容", "error");
-        return;
-      }
-      if (!confirm("按当前规则重新审核本页 " + ids.length
-        + " 条内容？\n通过的内容会加入队列，拒绝的会移出待审。")) return;
-      const button = $("#smartRecheckPage");
-      const old = button.textContent;
-      button.disabled = true;
-      button.innerHTML = '<span class="spin"></span>审核中';
+    document.querySelectorAll("[data-yt-channel]").forEach(button => {
+      button.addEventListener("click", () => (
+        loadYoutubeChannel(button.dataset.ytChannel, button)
+      ));
+    });
+    $("#sourceSearchForm").addEventListener("submit", searchSources);
+    $("#sourceAddUrlBtn").addEventListener("click", addSourceByUrl);
+    $("#sourceHealthBtn").addEventListener("click", runSourceHealth);
+    $("#sourceResults").addEventListener("click", event => {
+      const button = event.target.closest("[data-source-add]");
+      if (button) addSourceResult(button.dataset.sourceAdd, button);
+    });
+    $("#sourceSettingsBtn").addEventListener("click", () => {
+      const panel = $("#sourceSettings");
+      panel.hidden = !panel.hidden;
+      if (!panel.hidden) renderSourceStatus();
+    });
+    $("#saveCookieBtn").addEventListener("click", saveSourceCookie);
+    $("#sourceLoginBtn").addEventListener("click", sourceLogin);
+    $("#sourceLoginDoneBtn").addEventListener("click", sourceLoginDone);
+    $("#ptPrepareBtn").addEventListener("click", preparePtFolder);
+    $("#copyPtFolder").addEventListener("click", async () => {
       try {
-        const data = await api("/api/smart/review/recheck", {
-          method: "POST",
-          body: JSON.stringify({ ids })
-        });
-        toast("复审完成：通过 " + data.approved + "，拒绝 "
-          + data.rejected + "，待审 " + data.pending, "ok");
-        await Promise.all([loadSmartReviews(), loadSmartStatus(), loadPlaylist()]);
-      } catch (error) {
-        toast("复审失败：" + error.message, "error");
-      } finally {
-        button.disabled = false;
-        button.textContent = old;
+        await navigator.clipboard.writeText($("#ptMediaFolder").textContent);
+        toast("媒体文件夹路径已复制", "ok");
+      } catch {
+        toast("复制失败，请手动选择路径", "error");
       }
-    });
-    $("#smartRejectPage").addEventListener("click", () => {
-      batchReview("rejected", (state.smartReviews || []).map(review => review.id));
-    });
-    $("#smartCleanCache").addEventListener("click", cleanSmartCache);
-    $("#smartReviewList").addEventListener("click", event => {
-      const approve = event.target.closest("[data-review-approve]");
-      if (approve) {
-        decideReview(approve.dataset.reviewApprove, "approved");
-        return;
-      }
-      const reject = event.target.closest("[data-review-reject]");
-      if (reject) decideReview(reject.dataset.reviewReject, "rejected");
     });
 
+    setSourceProvider("archive");
+    loadSourceStatus();
     loadStatus();
     loadPlaylist();
     loadConfig();
@@ -3997,13 +4858,11 @@
     loadDevices();
     loadSmartConfig(true);
     loadSmartStatus();
-    loadSmartReviews();
     setInterval(loadStatus, 5000);
     setInterval(loadPlaylist, 10000);
     setInterval(loadMedia, 15000);
     setInterval(loadReport, 30000);
     setInterval(loadSmartStatus, 30000);
-    setInterval(loadSmartReviews, 30000);
   </script>
 </body>
 </html>

@@ -84,7 +84,7 @@ async function openPage(url, width, height) {
 }
 
 async function main() {
-  const admin = await openPage(baseUrl + '/', 1440, 1100);
+  const admin = await openPage(baseUrl + '/advanced', 1440, 1100);
   const summary = await admin.evaluate(`(() => ({
     title: document.title,
     devices: document.querySelectorAll('#deviceList .device-card').length,
@@ -137,7 +137,7 @@ async function main() {
   if (admin.errors.length) throw new Error('admin console errors: ' + admin.errors.join(' | '));
   await admin.close();
 
-  const mobile = await openPage(baseUrl + '/', 390, 844);
+  const mobile = await openPage(baseUrl + '/advanced', 390, 844);
   const mobileLayout = await mobile.evaluate(`(() => {
     const actions = [...document.querySelectorAll('#playlist .queue-actions')];
     const last = actions[actions.length - 1];

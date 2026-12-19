@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>小小放映室 · 家长端</title>
+<link rel="stylesheet" href="/family.css">
+<header><div class="row wrap">
+  <strong id="brand">小小放映室</strong>
+  <nav aria-label="主菜单"></nav>
+  <select id="device" aria-label="观看设备"></select>
+</div></header>
+<main class="wrap">正在连接家庭服务器…</main>
+<dialog><div class="row"><b></b><button title="关闭" data-op="close"></button></div>
+  <video playsinline controls></video><details><summary>字幕预览</summary><pre></pre></details>
+</dialog>
+<output hidden role="status"></output>
+<script src="/auth.js"></script>
+<script src="/icons.js"></script>
+<script src="/family.js"></script>
+</html>

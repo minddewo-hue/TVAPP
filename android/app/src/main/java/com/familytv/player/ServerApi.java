@@ -58,9 +58,14 @@ final class ServerApi {
         final String verdictDecision;
         final String verdictReason;
         final String verdictSource;
-        final boolean played;
+        boolean played;
+        long completedAt;
         final boolean skipped;
         long position;
+        String series, topic, feedback, provider;
+        String seriesKey = "", channelKey = "", author = "";
+        int episode;
+        boolean featured;
 
         private PlaylistItem(String id, String title, String cover, String keyword,
                 int duration, long addedAt, long updatedAt, String source,
@@ -86,7 +91,7 @@ final class ServerApi {
             String id = json.optString("id", "");
             if (!isItemId(id)) return null;
             JSONObject verdict = json.optJSONObject("verdict");
-            return new PlaylistItem(
+            PlaylistItem item = new PlaylistItem(
                 id,
                 json.optString("title", ""),
                 json.optString("cover", ""),
@@ -101,10 +106,33 @@ final class ServerApi {
                 json.optBoolean("played", false),
                 json.optBoolean("skipped", false),
                 json.optLong("position", 0));
+            item.series = json.optString("series", "");
+            item.channelKey = json.optString("channelKey", "");
+            item.seriesKey = item.channelKey.isEmpty() ? "" : json.optString("seriesKey", "");
+            item.author = json.optString("author", "");
+            item.completedAt = json.optLong("completedAt");
+            item.provider = json.optString("provider", item.source);
+            item.featured = json.optBoolean("featured");
+            item.topic = json.optString("topic", "更多发现");
+            item.feedback = json.optString("feedback", "");
+            item.episode = json.optInt("episode");
+            return item;
         }
 
         boolean recommended() {
             return "recommend".equals(source);
+        }
+
+        String withProvider(String text) {
+            String name;
+            switch (provider) {
+                case "bilibili": name = "B站"; break;
+                case "youtube": name = "YouTube"; break;
+                case "douyin": name = "抖音"; break;
+                case "local": name = "本地"; break;
+                default: return text;
+            }
+            return name + " · " + text;
         }
     }
 
@@ -178,14 +206,25 @@ final class ServerApi {
         final long todayWatchMs;
         final int dailyGoalMinutes;
         final boolean dailyGoalPause;
+        final boolean blocked;
+        final boolean emptyLibrary;
+        final String blockReason;
+        final boolean scheduleAdvisory;
+        final long scheduleNextAllowedAt;
 
         PlaylistData(List<PlaylistItem> items, List<String> defaultKeywords, long todayWatchMs,
-                int dailyGoalMinutes, boolean dailyGoalPause) {
+                int dailyGoalMinutes, boolean dailyGoalPause, boolean blocked, String blockReason,
+                boolean scheduleAdvisory, long scheduleNextAllowedAt, boolean emptyLibrary) {
+            this.emptyLibrary = emptyLibrary;
             this.items = items;
             this.defaultKeywords = defaultKeywords;
             this.todayWatchMs = todayWatchMs;
             this.dailyGoalMinutes = dailyGoalMinutes;
             this.dailyGoalPause = dailyGoalPause;
+            this.blocked = blocked;
+            this.blockReason = blockReason == null ? "" : blockReason;
+            this.scheduleAdvisory = scheduleAdvisory;
+            this.scheduleNextAllowedAt = scheduleNextAllowedAt;
         }
     }
 
@@ -229,6 +268,7 @@ final class ServerApi {
 
     private final String base;
     private final String deviceId;
+    final String deviceKey;
     static final class PrepareCall {
         private volatile HttpURLConnection connection;
         private volatile boolean cancelled;
@@ -247,7 +287,8 @@ final class ServerApi {
     }
     private volatile HttpURLConnection eventConnection;
 
-    ServerApi(String address, String deviceId) {
+    ServerApi(String address, String deviceId, String deviceKey) {
+        this.deviceKey = deviceKey;
         this.base = normalize(address);
         this.deviceId = deviceId == null ? "" : deviceId.trim();
     }
@@ -285,11 +326,17 @@ final class ServerApi {
 
     PlaylistData playlist() throws IOException {
         JSONObject json = request("GET", "/api/playlist", null, 15000);
+        JSONObject schedule = json.optJSONObject("schedule");
         return new PlaylistData(parseItems(json.optJSONArray("items")),
             parseStrings(json.optJSONArray("defaultKeywords")),
             json.optLong("todayWatchMs", 0),
             json.optInt("dailyGoalMinutes", 0),
-            json.optBoolean("dailyGoalPause", false));
+            json.optBoolean("dailyGoalPause", false),
+            json.optBoolean("blocked", false),
+            json.optString("blockReason", ""),
+            schedule != null && schedule.optBoolean("advisory", false),
+            schedule != null ? schedule.optLong("nextAllowedAt", 0) : 0,
+            json.optBoolean("emptyLibrary",false));
     }
 
     WatchReport report() throws IOException {
@@ -328,18 +375,28 @@ final class ServerApi {
         return json.optString("text", "");
     }
 
-    long prepare(String id, PrepareCall call) throws IOException {
+    String prepare(String id, PrepareCall call, boolean direct) throws IOException {
+        return prepare(id, call, direct, false);
+    }
+
+    String prepare(String id, PrepareCall call, boolean direct, boolean cache) throws IOException {
         requireVideoId(id);
         if (call != null && call.isCancelled()) {
             throw new IOException("Prepare cancelled");
         }
-        HttpURLConnection connection = open("GET", "/api/prepare/" + id, 75000);
+        HttpURLConnection connection = open("GET", "/api/prepare/" + id +
+            (direct ? (cache ? "?direct=1&cache=1" : "?direct=1") : ""), 75000);
         if (call != null) call.connection = connection;
         try {
             if (call != null && call.isCancelled()) {
                 throw new IOException("Prepare cancelled");
             }
-            return readJson(connection).optLong("size", 0);
+            String address = readJson(connection).optString("directUrl", "");
+            if (address.isEmpty()) return videoUrl(id);
+            URL url = new URL(address);
+            if (!direct || !"https".equals(url.getProtocol()) || url.getHost().isEmpty()
+                    || url.getUserInfo() != null) throw new IOException("Invalid media address");
+            return address;
         } finally {
             if (call != null) call.connection = null;
             connection.disconnect();
@@ -348,6 +405,11 @@ final class ServerApi {
 
     void reportProgress(String id, long position, long duration, long watchMs)
             throws IOException {
+        reportProgress(id, position, duration, watchMs, false, java.util.UUID.randomUUID().toString());
+    }
+
+    void reportProgress(String id, long position, long duration, long watchMs,
+            boolean limitStop, String eventId) throws IOException {
         requireVideoId(id);
         JSONObject body = new JSONObject();
         try {
@@ -355,10 +417,23 @@ final class ServerApi {
             body.put("position", position);
             body.put("duration", duration);
             body.put("watchMs", watchMs);
+            body.put("eventId", eventId);
+            body.put("limitStop", limitStop);
         } catch (JSONException error) {
             throw new IOException("Could not build progress request", error);
         }
         request("POST", "/api/progress", body, 8000);
+    }
+
+    void feedback(String id, String value) throws IOException {
+        JSONObject body = new JSONObject();
+        try {
+            body.put("id", id);
+            body.put("value", value);
+        } catch (JSONException error) {
+            throw new IOException(error);
+        }
+        request("POST", "/api/feedback", body, 8000);
     }
 
     void playbackEvent(String id, String event) throws IOException {
@@ -406,7 +481,7 @@ final class ServerApi {
     }
 
     void reportTvState(String id, long position, long duration, boolean playing, String title,
-            int playMode, long sleepRemaining, String deviceName, String deviceModel,
+            long sleepRemaining, String deviceName, String deviceModel,
             String appVersion) throws IOException {
         JSONObject body = new JSONObject();
         try {
@@ -415,7 +490,6 @@ final class ServerApi {
             body.put("duration", duration);
             body.put("playing", playing);
             body.put("title", title == null ? "" : title);
-            body.put("mode", playMode);
             body.put("sleepRemaining", sleepRemaining);
             body.put("deviceName", deviceName == null ? "" : deviceName);
             body.put("deviceModel", deviceModel == null ? "" : deviceModel);
@@ -517,6 +591,11 @@ final class ServerApi {
         request("DELETE", "/api/playlist/" + id, null);
     }
 
+    boolean requestTime() throws IOException {
+        JSONObject json = request("POST", "/api/viewing/request", new JSONObject());
+        return json.optBoolean("ok", false);
+    }
+
     private static List<String> parseStrings(JSONArray array) {
         List<String> items = new ArrayList<>();
         if (array == null) return items;
@@ -537,6 +616,27 @@ final class ServerApi {
             if (item != null) items.add(item);
         }
         return items;
+    }
+
+    JSONObject fetchPassport() throws IOException {
+        JSONObject result = request("GET", "/api/growth/passport", null, 10000);
+        return result.optJSONObject("passport");
+    }
+
+    JSONObject fetchChallenge(String id) throws IOException {
+        requireVideoId(id);
+        JSONObject result = request("GET", "/api/challenges/" + android.net.Uri.encode(id), null, 15000);
+        return result.optJSONObject("challenge");
+    }
+
+    JSONObject answerChallenge(String id, int selectedIndex) throws IOException {
+        requireVideoId(id);
+        JSONObject body = new JSONObject();
+        try {
+            body.put("selectedIndex", selectedIndex);
+        } catch (JSONException ignored) {
+        }
+        return request("POST", "/api/challenges/" + android.net.Uri.encode(id) + "/answer", body, 10000);
     }
 
     private JSONObject request(String method, String path, JSONObject body) throws IOException {
@@ -572,6 +672,7 @@ final class ServerApi {
         connection.setInstanceFollowRedirects(false);
         connection.setRequestProperty("Accept", "application/json");
         connection.setRequestProperty("X-Device-Id", deviceId);
+        connection.setRequestProperty("X-Device-Key", deviceKey);
         return connection;
     }
 
@@ -623,7 +724,8 @@ final class ServerApi {
     static String normalize(String value) {
         String address = value == null ? "" : value.trim();
         if (address.isEmpty()) throw new IllegalArgumentException("请输入服务端地址");
-        if (!address.startsWith("http://") && !address.startsWith("https://")) {
+        boolean implicit = !address.startsWith("http://") && !address.startsWith("https://");
+        if (implicit) {
             address = "http://" + address;
         }
         final URI uri;
@@ -635,7 +737,14 @@ final class ServerApi {
         if (uri.getScheme() == null || uri.getHost() == null || uri.getUserInfo() != null) {
             throw new IllegalArgumentException("服务端地址格式不正确");
         }
-        String normalized = uri.getScheme() + "://" + uri.getHost()
+        String host = uri.getHost();
+        boolean local = "localhost".equalsIgnoreCase(host) || "[::1]".equals(host)
+            || host.matches("(?:127|10)\\.\\d+\\.\\d+\\.\\d+")
+            || host.matches("(?:192\\.168|172\\.(?:1[6-9]|2\\d|3[01]))\\.\\d+\\.\\d+");
+        if (!local && !implicit && "http".equals(uri.getScheme())) {
+            throw new IllegalArgumentException("公网服务器请使用 HTTPS 地址");
+        }
+        String normalized = (implicit && !local ? "https" : uri.getScheme()) + "://" + host
             + (uri.getPort() > 0 ? ":" + uri.getPort() : "");
         String path = uri.getPath();
         if (path != null && !path.isEmpty() && !"/".equals(path)) {

@@ -12,3 +12,6 @@
 /server/*.log
 /server/node_modules/
 /server/.env
+/server/.smoke-data/
+/server/logs/
+/TVapp.zip

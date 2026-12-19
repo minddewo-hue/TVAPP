@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0b1210">
+  <script src="/auth.js"></script>
   <title>小小放映室 · 遥控器</title>
   <style>
     :root {
@@ -607,14 +608,6 @@
 
     <section class="card extra">
       <div class="extra-block">
-        <div class="extra-title"><span>播放模式</span></div>
-        <div class="segmented" id="modeButtons">
-          <button class="segment" type="button" data-mode="0">顺序</button>
-          <button class="segment" type="button" data-mode="1">单条循环</button>
-          <button class="segment" type="button" data-mode="2">队列循环</button>
-        </div>
-      </div>
-      <div class="extra-block">
         <div class="extra-title"><span>睡眠定时</span><span id="sleepState">关闭</span></div>
         <div class="segmented" id="sleepButtons">
           <button class="segment" type="button" data-sleep="0">关闭</button>
@@ -776,10 +769,6 @@
       $("#volumeUpBtn").disabled = !online;
       bar.disabled = !online || duration <= 0;
 
-      const mode = Math.max(0, Math.min(2, Number(state && state.mode) || 0));
-      document.querySelectorAll("[data-mode]").forEach(button => {
-        button.classList.toggle("active", Number(button.dataset.mode) === mode);
-      });
       const sleepRemaining = Math.max(0, Number(state && state.sleepRemaining) || 0);
       $("#sleepState").textContent = sleepRemaining > 0
         ? "剩余 " + Math.ceil(sleepRemaining / 60) + " 分钟"
@@ -896,10 +885,6 @@
     $("#forwardBtn").addEventListener("click", () => send("seek", { value: 10000 }));
     $("#volumeDownBtn").addEventListener("click", () => send("volumeDown"));
     $("#volumeUpBtn").addEventListener("click", () => send("volumeUp"));
-    $("#modeButtons").addEventListener("click", event => {
-      const button = event.target.closest("[data-mode]");
-      if (button) send("setMode", { value: Number(button.dataset.mode) });
-    });
     $("#sleepButtons").addEventListener("click", event => {
       const button = event.target.closest("[data-sleep]");
       if (button) send("setSleepTimer", { value: Number(button.dataset.sleep) });

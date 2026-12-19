@@ -3,7 +3,9 @@ param(
     [string]$Platform = 'android-35',
     [string]$BuildTools = '35.0.0',
     [int]$UpdateTestVersion,
-    [switch]$TestBuild
+    [switch]$TestBuild,
+    [switch]$PhoneTest,
+    [switch]$Isolated
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,19 +29,26 @@ if ($UpdateTestVersion -gt 0) {
     $versionArgs = @('--replace-version', '--version-code', [string]$UpdateTestVersion)
 }
 $testPackageName = 'com.familytv.player.test'
+if ($Isolated) {
+    $PhoneTest = $true
+    $testPackageName = 'com.familytv.player.preview'
+}
 $manifest = Join-Path $main 'AndroidManifest.xml'
 $manifestArgs = @()
 $tempManifest = $null
-if ($TestBuild) {
-    $apk = Join-Path $build 'family-tv-test.apk'
+if ($TestBuild -or $PhoneTest) {
+    $apk = Join-Path $build $(if ($PhoneTest) { 'family-tv-phone.apk' } else { 'family-tv-test.apk' })
     $tempManifest = Join-Path ([IO.Path]::GetTempPath()) ("family-tv-manifest-" + [guid]::NewGuid().ToString('N') + '.xml')
     $manifest = $tempManifest
     $manifestText = Get-Content -LiteralPath (Join-Path $main 'AndroidManifest.xml') -Raw
     $manifestText = $manifestText.Replace('package="com.familytv.player"', 'package="' + $testPackageName + '"')
     $manifestText = [regex]::Replace($manifestText, 'android:versionName="([^"]+)"', 'android:versionName="$1-test"')
-    $manifestText = $manifestText.Replace('android:label="@string/app_name"', 'android:label="Family TV Test"')
+    $appLabel = if ($PhoneTest) { 'Family TV Phone Test' } else { 'Family TV Test' }
+    if ($Isolated) { $appLabel = 'Family TV Preview' }
+    $manifestText = $manifestText.Replace('android:label="@string/app_name"', 'android:label="' + $appLabel + '"')
     $manifestText = $manifestText.Replace('<application', '<application android:debuggable="true" android:testOnly="true"')
-    $manifestText = $manifestText.Replace('com.familytv.player.update', 'com.familytv.player.test.update')
+    $manifestText = $manifestText.Replace('com.familytv.player.update', "$testPackageName.update")
+    if ($Isolated) { $apk = Join-Path $build 'family-tv-preview.apk' }
     $manifestText = $manifestText.Replace('android:name=".PlayerActivity"',
         'android:name="com.familytv.player.PlayerActivity"')
     $manifestText = $manifestText.Replace('android:name=".BootReceiver"',
@@ -50,6 +59,18 @@ if ($TestBuild) {
         'android:name="com.familytv.player.KioskAccessibilityService"')
     $manifestText = $manifestText.Replace('android:name=".UpdateFileProvider"',
         'android:name="com.familytv.player.UpdateFileProvider"')
+    if ($PhoneTest) {
+        # A phone must never become an Android TV launcher or kiosk device.
+        $manifestText = $manifestText.Replace('android:lockTaskMode="always"', 'android:lockTaskMode="normal"')
+        $manifestText = $manifestText.Replace('android:excludeFromRecents="true"', '')
+        $manifestText = [regex]::Replace($manifestText,
+            '(?s)<intent-filter>\s*<action android:name="android\.intent\.action\.MAIN"\s*/>\s*<category android:name="android\.intent\.category\.HOME"\s*/>\s*<category android:name="android\.intent\.category\.DEFAULT"\s*/>\s*</intent-filter>', '')
+        $manifestText = [regex]::Replace($manifestText,
+            '(android:name="com\.familytv\.player\.BootReceiver"\s*\r?\n\s*android:enabled=")true"', '${1}false"')
+        $manifestText = $manifestText.Replace(
+            'android:name="com.familytv.player.KioskAccessibilityService"',
+            'android:name="com.familytv.player.KioskAccessibilityService" android:enabled="false"')
+    }
     Set-Content -LiteralPath $manifest -Value $manifestText -Encoding UTF8
     $manifestArgs = @('--custom-package', 'com.familytv.player')
 }
@@ -74,10 +95,10 @@ try {
         Select-Object -ExpandProperty FullName)
     Invoke-Checked 'javac' (@('--release', '8', '-encoding', 'UTF-8', '-classpath',
         $platformJar, '-d', $classes) + $sources)
-    $classFiles = @(Get-ChildItem -LiteralPath $classes -Recurse -Filter '*.class' |
-        Select-Object -ExpandProperty FullName)
-    Invoke-Checked (Join-Path $sdkTools 'd8.bat') (@('--lib', $platformJar, '--min-api', '23',
-        '--output', $dex) + $classFiles)
+    $classesJar = Join-Path $working 'classes.jar'
+    Invoke-Checked 'jar' @('cf', $classesJar, '-C', $classes, '.')
+    Invoke-Checked (Join-Path $sdkTools 'd8.bat') @('--lib', $platformJar, '--min-api', '23',
+        '--output', $dex, $classesJar)
     Push-Location $dex
     try {
         Invoke-Checked 'jar' @('uf', $unsigned, 'classes.dex')

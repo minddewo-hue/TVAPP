@@ -8,7 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { Readable, Transform } = require('node:stream');
+const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 
 const execFileAsync = promisify(execFile);
@@ -29,7 +29,101 @@ function loadEnvFile() {
 
 loadEnvFile();
 
-const { SmartService, SmartError, publicVerdict } = require('./src/smart');
+const {
+  SmartService,
+  SmartError,
+  publicVerdict,
+  parseBirthDate,
+  ageOn,
+  gradeOn,
+  ageBandFor
+} = require('./src/smart');
+const { SourceService, SourceError } = require('./src/sources');
+const {
+  defaultSchedule,
+  normalizeSchedule,
+  scheduleInfo,
+  scheduleState
+} = require('./src/schedule');
+
+const { AppDatabase } = require('./db/sqlite');
+const { migrateJsonToSqlite } = require('./db/migrate-json');
+const { createAuth } = require('./services/auth');
+const { enrichItemText } = require('./services/content/subtitles');
+const seeds = require('./services/content/seeds');
+const { GrowthService } = require('./services/growth/service');
+
+const auth = createAuth({
+  adminToken: process.env.ADMIN_TOKEN,
+  publicMode: process.env.PUBLIC_MODE === '1'
+});
+const ADMIN_TOKEN = auth.adminToken;
+const PUBLIC_MODE = auth.publicMode;
+const ADMIN_TOKEN_HASH = auth.tokenHash;
+const {
+  adminTokenMatches,
+  isAdminAuthorized,
+  hasTvDevice,
+  deviceDigest,
+  routeProtection
+} = auth;
+
+const { allowance } = require('./src/viewing');
+const catalog = require('./src/catalog');
+const {Subscriptions} = require('./src/subscriptions');
+let subscriptions;
+const {createDiscovery} = require('./src/discovery');
+const searchProviders = [...new Set((process.env.TV_SOURCES || 'bilibili,youtube')
+  .split(',').map(s=>s.trim().toLowerCase()).filter(s=>['bilibili','douyin','youtube'].includes(s)))];
+const searchLibrary = createDiscovery((provider, keyword)=>provider==='douyin'
+  ? searchDouyin(keyword) : sources.search(provider,keyword), searchProviders);
+const activeVideos = new Map();
+const previews = new Map();
+const pairingRequests = new Map();
+const timeRequests = new Map();
+let db = null;
+let growth = null;
+
+function assess(item, profile) {
+  const policy = config.catalog;
+  const reason = catalog.admission(item, profile, policy);
+  if (['家庭片库','年龄不符','已屏蔽','家长禁用主题','测试节目'].includes(reason)) return reason;
+  const hard = smart.l1Verdict(item,profile);
+  if (hard) return hard.reason;
+  const key = smart.verdictKey(item,profile);
+  if (policy.approvals[JSON.stringify([profile.id,item.id])]?.key === key) return '家长批准';
+  if (item.verdict?.ruleKey && item.verdict.ruleKey !== key) return '规则已变更';
+  return reason;
+}
+
+function canPlay(item, device) {
+  return item && catalog.playable(assess(item,smart.profileFor(device)));
+}
+
+function profileKey(device) {
+  return smart?.config.deviceProfiles[device] || smart?.config.profile.id || 'family';
+}
+
+function viewing(device) {
+  return allowance(config, watch, profileKey, profileKey(device), dayKey(Date.now()));
+}
+
+function assertPlaybackAllowed(request, id) {
+  if (ADMIN_TOKEN_HASH && isAdminAuthorized(request)) return;
+  if (!canPlay(playlist.find(item => item.id === id), deviceIdFrom(request))) {
+    throw new ApiError(403, 'not_selected', '此节目未开放');
+  }
+  if (viewing(deviceIdFrom(request)).exhausted) {
+    throw new ApiError(403, 'daily_limit', '今天的观看时间用完了');
+  }
+  const state = scheduleState(config.schedule);
+  if (state.allowed) return;
+  throw new ApiError(
+    403,
+    state.reason,
+    state.reason === 'bedtime' ? '已经到睡觉时间，明天再看吧' : '现在不是观看时间'
+  );
+}
 
 const ROOT = __dirname;
 const DATA_DIR = process.env.DATA_DIR
@@ -38,13 +132,16 @@ const DATA_DIR = process.env.DATA_DIR
 const CACHE_DIR = process.env.CACHE_DIR
   ? path.resolve(process.env.CACHE_DIR)
   : path.join(ROOT, 'cache');
-const PROFILE_DIR = path.join(ROOT, 'chrome-profile');
+const PROFILE_DIR = process.env.CHROME_PROFILE_DIR
+  ? path.resolve(process.env.CHROME_PROFILE_DIR)
+  : path.join(ROOT, 'chrome-profile');
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const PLAYLIST_FILE = path.join(DATA_DIR, 'playlist.json');
 const PROGRESS_FILE = path.join(DATA_DIR, 'progress.json');
 const DEVICES_FILE = path.join(DATA_DIR, 'devices.json');
 const WATCH_FILE = path.join(DATA_DIR, 'watch.json');
+const DB_FILE = path.join(DATA_DIR, 'family-tv.db');
 const SUBTITLE_DIR = path.join(DATA_DIR, 'subtitles');
 const CRASH_DIR = path.join(DATA_DIR, 'crash-reports');
 const MEDIA_DIR = process.env.MEDIA_DIR
@@ -57,16 +154,14 @@ const CHROME_PORT = Number(process.env.CHROME_PORT || 9223);
 const CHROME_PATH = process.env.CHROME_PATH
   || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const DEFAULT_KEYWORD = '三年级英语动画';
-const LEGACY_DEFAULT_KEYWORDS = ['1-3年级英语启蒙', '小学生英语启蒙动画'];
-const PLAYLIST_LIMIT = 200;
+const PLAYLIST_LIMIT = 1000;
+// Devices only get this fixed parent extension; the admin page picks the length.
 const DETAIL_TTL_MS = 10 * 60 * 1000;
-const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
 const MAX_MEDIA_BYTES = Number(process.env.MEDIA_MAX_BYTES)
   || 20 * 1024 * 1024 * 1024;
 const MAX_CRASH_REPORTS = 100;
 const TV_STATE_TTL_MS = 20000;
 const MEDIA_SCAN_INTERVAL_MS = 15000;
-const MEDIA_DOWNLOAD_CONCURRENCY = 2;
 const MEDIA_EXTENSIONS = new Set([
   'mp4', 'm4v', 'mov', 'mkv', 'webm', 'avi', 'ts', 'm2ts',
   'mpg', 'mpeg', 'wmv', 'flv', '3gp'
@@ -88,16 +183,12 @@ const MEDIA_MIME = {
 };
 const MEDIA_ID_RE = /^(?:local|link)-[a-f0-9]{16}$/;
 const ITEM_ID_RE = /^(?:\d{8,25}|local-[a-f0-9]{16}|link-[a-f0-9]{16})$/;
-const FFPROBE_PATH = process.env.FFPROBE_PATH || 'ffprobe';
+let FFPROBE_PATH = process.env.FFPROBE_PATH || 'ffprobe';
 
 const tvStates = new Map();
 const mediaDurationCache = new Map();
 const mediaFilesIndex = new Map();
 const mediaLinkState = new Map();
-const mediaDownloadTasks = new Map();
-const mediaDownloadControllers = new Map();
-const mediaDownloadQueue = [];
-let mediaDownloadsActive = 0;
 let mediaSyncRunning = false;
 let lastMediaScanAt = 0;
 let mediaScanError = '';
@@ -137,6 +228,7 @@ let config = {
   filters: defaultFilters(),
   dailyGoalMinutes: 30,
   dailyGoalPause: false,
+  schedule: defaultSchedule(),
   mediaLinks: [],
   mediaAutoSync: true,
   defaultKeywords: [DEFAULT_KEYWORD]
@@ -146,6 +238,7 @@ let progress = {};
 let devices = {};
 let watch = {};
 let smart = null;
+let sources = null;
 let watchDirty = false;
 let devicesDirty = false;
 let chromeProcess = null;
@@ -156,7 +249,6 @@ let pageChain = Promise.resolve();
 let autoRunning = false;
 const detailCache = new Map();
 const pendingDetails = new Map();
-const pendingCaches = new Map();
 const eventClients = new Set();
 const PROGRESS_PER_DEVICE = 300;
 
@@ -211,34 +303,44 @@ function normalizeMediaLinks(raw) {
     const id = mediaIdFor('link', url);
     if (seen.has(id)) continue;
     seen.add(id);
-    const ext = MEDIA_EXTENSIONS.has(String(entry.ext || '').toLowerCase())
-      ? String(entry.ext).toLowerCase() : (extFromUrl(url) || 'mp4');
+    const provider = ['archive', 'youtube', 'bilibili'].includes(entry.source)
+      ? entry.source : '';
+    const ext = provider === 'youtube' || provider === 'bilibili'
+      ? 'mp4'
+      : MEDIA_EXTENSIONS.has(String(entry.ext || '').toLowerCase())
+        ? String(entry.ext).toLowerCase() : (extFromUrl(url) || 'mp4');
     result.push({
       id,
       url,
-      title: cleanText(entry.title).slice(0, 200)
+      title: cleanText(entry.title).slice(0, 240)
         || linkFileName(url) || url,
       enabled: entry.enabled !== false,
       addedAt: Number(entry.addedAt) || Date.now(),
-      ext
+      ext,
+      source: provider,
+      pageUrl: cleanText(entry.pageUrl).slice(0, 2000),
+      cover: cleanText(entry.cover).slice(0, 2000),
+      author: cleanText(entry.author).slice(0, 200),
+      authorId: cleanText(entry.authorId).slice(0, 120),
+      description: cleanText(entry.description).slice(0, 1000),
+      duration: Math.max(0, Math.round(Number(entry.duration) || 0))
     });
   }
   return result;
 }
 
 function mediaLinkPath(link) {
+  if (link.mediaKind === 'remote') return path.join(CACHE_DIR, `${link.id}.mp4`);
   return path.join(MEDIA_DOWNLOAD_DIR, `${link.id}.${link.ext || 'mp4'}`);
 }
 
-function setMediaState(id, status, patch = {}) {
-  const current = mediaLinkState.get(id) || {};
-  mediaLinkState.set(id, {
-    ...current,
-    ...patch,
-    status,
-    updatedAt: Date.now()
-  });
+function playbackLink(id) {
+  const saved = config.mediaLinks.find(link=>link.id===id);
+  if (saved) return saved;
+  const remote = playlist.find(item=>item.id===id && item.mediaKind==='remote');
+  if (remote) return {...remote, source:remote.provider, enabled:true, ext:'mp4'};
 }
+
 
 function firstUrl(address) {
   if (!address || !Array.isArray(address.url_list)) return '';
@@ -346,33 +448,32 @@ function publicItem(item, deviceId) {
   return {
     id: item.id,
     title: item.title,
-    cover: item.cover || '',
+    cover: item.cover || (item.mediaKind === 'local' ? `/api/cover/${item.id}` : ''),
     duration: Number(item.duration) || 0,
     keyword: item.keyword || '',
     author: item.author || '',
     authorId: item.authorId || '',
+    collectionId: item.collectionId || '',
+    collectionTitle: item.collectionTitle || '',
     tags: Array.isArray(item.tags) ? item.tags.slice(0, 8) : [],
     addedAt: Number(item.addedAt) || 0,
     position: resumePosition(item.id, deviceId),
     updatedAt: entry ? Number(entry.updatedAt) || 0 : 0,
     playUrl: `/api/video/${item.id}`,
-    devices: Array.isArray(item.devices) ? item.devices.slice() : [],
     verdict: publicVerdict(item.verdict),
     source: item.source || '',
+    provider: item.provider || (/^\d+$/.test(item.id) ? 'douyin' : item.source || ''),
+    pageUrl: item.pageUrl || '',
     mediaKind: item.mediaKind || '',
     mimeType: item.mimeType || '',
     size: Number(item.size) || 0,
     played: isPlayedFor(item, deviceId),
+    completedAt: Number(item.playedAt?.[deviceId]) || 0,
     skipped: isSkippedRecentlyFor(item, deviceId),
     playedBy: Array.isArray(item.playedBy) ? item.playedBy.slice() : []
   };
 }
 
-function visibleToDevice(item, deviceId) {
-  if (!deviceId) return true;
-  return !Array.isArray(item.devices) || item.devices.length === 0
-    || item.devices.includes(deviceId);
-}
 
 function touchDevice(deviceId, body, request) {
   if (!deviceId) return;
@@ -422,7 +523,6 @@ function publicDevices() {
           playing: state.playing,
           position: state.position,
           duration: state.duration,
-          mode: state.mode,
           sleepRemaining: state.sleepRemaining
         } : null
       };
@@ -515,6 +615,40 @@ function watchSummary(deviceId) {
   };
 }
 
+function weeklyReport(child, clear) {
+  const days = Array.from({length:7}, (_,i)=>({
+    date:dayKey(Date.now() - (6-i)*86400000), ms:0, stops:0
+  }));
+  const titles = new Map(), topics = new Map();
+  const library = new Map(playlist.map(item=>[item.id,item]));
+  for (const [device, entry] of Object.entries(watch)) {
+    if (profileKey(device) !== child) continue;
+    if (clear) {
+      const date = dayKey();
+      const ms = entry.days?.[date]?.ms || 0;
+      watch[device] = {days:{[date]:{ms,items:{}}},items:{},totalMs:ms};
+      continue;
+    }
+    for (const d of days) {
+      const day = entry.days?.[d.date];
+      if (!day) continue;
+      d.ms += Number(day.ms) || 0;
+      d.stops += Number(day.stops) || 0;
+      for (const [id,ms] of Object.entries(day.items || {})) {
+        const item = library.get(id) || {title:entry.items?.[id]?.title || '已移除节目'};
+        const {series,topic} = catalog.describe(item);
+        const name = series || item.title;
+        titles.set(name,(titles.get(name)||0)+ms);
+        topics.set(topic,(topics.get(topic)||0)+ms);
+      }
+    }
+  }
+  const sorted = map => [...map].sort((a,b)=>b[1]-a[1]);
+  const signals = Object.values(config.catalog.signals[child] || {})
+    .filter(signal=>dayKey(signal.at)>=days[0].date).sort((a,b)=>b.at-a.at);
+  return {days, titles:sorted(titles), topics:sorted(topics), signals};
+}
+
 function deviceIdFrom(request) {
   const id = String(request.headers['x-device-id'] || '');
   return /^[A-Za-z0-9_-]{8,64}$/.test(id) ? id : '';
@@ -531,6 +665,7 @@ function resumePosition(id, deviceId) {
 function broadcastEvent(name, value) {
   const payload = `event: ${name}\ndata: ${JSON.stringify(value)}\n\n`;
   for (const response of eventClients) {
+    if (response.tvDevice && value.deviceId && value.deviceId !== response.tvDevice) continue;
     try {
       response.write(payload);
     } catch {
@@ -556,7 +691,6 @@ function rememberTvState(deviceId, body, request) {
     position: Math.max(0, Math.round(Number(body.position) || 0)),
     duration: Math.max(0, Math.round(Number(body.duration) || 0)),
     playing: Boolean(body.playing),
-    mode: Math.max(0, Math.min(2, Number(body.mode) || 0)),
     sleepRemaining: Math.max(0, Math.round(Number(body.sleepRemaining) || 0)),
     updatedAt: Date.now()
   };
@@ -592,36 +726,48 @@ async function readJson(file, fallback) {
   }
 }
 
+const writes = new Map();
 async function saveJson(file, value) {
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.tmp`;
-  await fsp.writeFile(temporary, JSON.stringify(value, null, 2), 'utf8');
-  await fsp.rename(temporary, file);
+  const text = JSON.stringify(value, null, 2);
+  const pending = Promise.resolve(writes.get(file)).catch(()=>{}).then(async ()=>{
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+    await fsp.writeFile(temporary, text, 'utf8');
+    await fsp.rename(temporary, file);
+  });
+  writes.set(file,pending);
+  try { await pending; } finally {
+    if (writes.get(file) === pending) writes.delete(file);
+  }
 }
 
 async function loadConfig() {
-  const saved = await readJson(CONFIG_FILE, {});
+  const saved = db ? db.getJson('config', {}) : await readJson(CONFIG_FILE, {});
   config = {
     autoSearch: Array.isArray(saved.autoSearch) ? saved.autoSearch : [],
     playlistLimit: Math.max(10, Math.min(1000, Number(saved.playlistLimit) || PLAYLIST_LIMIT)),
     filters: normalizeFilters(saved.filters),
     dailyGoalMinutes: Math.max(0, Math.min(600, Number(saved.dailyGoalMinutes) || 0)),
     dailyGoalPause: Boolean(saved.dailyGoalPause),
+    extraTime: saved.extraTime || {},
+    pairing: {required:false, keys:{}, ...saved.pairing},
+    catalog: { decisions:{}, approvals:{}, series:[], signals:{}, levels:{}, ...saved.catalog },
+    subscriptions: Array.isArray(saved.subscriptions) ? saved.subscriptions : [],
+    schedule: normalizeSchedule(saved.schedule),
     mediaLinks: normalizeMediaLinks(saved.mediaLinks),
     mediaAutoSync: saved.mediaAutoSync === undefined
       ? true : Boolean(saved.mediaAutoSync),
     defaultKeywords: normalizeDefaultKeywords(saved.defaultKeywords)
   };
+  if (PUBLIC_MODE) config.pairing.required = true;
   if (config.dailyGoalMinutes === 0 && saved.dailyGoalMinutes === undefined) {
     config.dailyGoalMinutes = 30;
   }
-  if (!config.autoSearch.length) {
-    config.autoSearch.push({
-      keyword: DEFAULT_KEYWORD,
-      intervalMinutes: 120,
-      maxItems: 12,
-      lastRun: 0
-    });
+  if (!Array.isArray(saved.autoSearch)) {
+    config.autoSearch = [DEFAULT_KEYWORD,'儿童太空探索','自然观察纪录片 儿童',
+      '小学科学实验','儿童历史故事','儿童创意手工','儿童经典动画故事'].map(keyword=>({
+      keyword, intervalMinutes:360, maxItems:10, lastRun:0
+    }));
   }
   config.autoSearch = config.autoSearch.filter(entry => entry && cleanText(entry.keyword))
     .map(entry => ({
@@ -630,54 +776,69 @@ async function loadConfig() {
       maxItems: Math.max(1, Math.min(100, Number(entry.maxItems) || 10)),
       lastRun: Number(entry.lastRun) || 0
     }));
-  for (const entry of config.autoSearch) {
-    if (LEGACY_DEFAULT_KEYWORDS.includes(entry.keyword)) {
-      entry.keyword = DEFAULT_KEYWORD;
-    }
-  }
   await saveConfig();
 }
 
 async function saveConfig() {
+  if (db) {
+    db.setJson('config', config);
+    return;
+  }
   await saveJson(CONFIG_FILE, config);
 }
 
 async function loadPlaylist() {
-  const saved = await readJson(PLAYLIST_FILE, []);
+  const saved = db ? db.getJson('playlist', []) : await readJson(PLAYLIST_FILE, []);
   playlist = Array.isArray(saved)
     ? saved.filter(item => item && ITEM_ID_RE.test(String(item.id))) : [];
 }
 
 async function savePlaylist() {
+  if (db) {
+    db.syncPlaylistItems(playlist, catalog.describe);
+    return;
+  }
   await saveJson(PLAYLIST_FILE, playlist);
 }
 
 async function loadProgress() {
-  const saved = await readJson(PROGRESS_FILE, {});
+  const saved = db ? db.getJson('progress', {}) : await readJson(PROGRESS_FILE, {});
   progress = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
 }
 
 async function saveProgress() {
+  if (db) {
+    db.setJson('progress', progress);
+    return;
+  }
   await saveJson(PROGRESS_FILE, progress);
 }
 
 async function loadDevices() {
-  const saved = await readJson(DEVICES_FILE, {});
+  const saved = db ? db.getJson('devices', {}) : await readJson(DEVICES_FILE, {});
   devices = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
 }
 
 async function saveDevices() {
   devicesDirty = false;
+  if (db) {
+    db.setJson('devices', devices);
+    return;
+  }
   await saveJson(DEVICES_FILE, devices);
 }
 
 async function loadWatch() {
-  const saved = await readJson(WATCH_FILE, {});
+  const saved = db ? db.getJson('watch', {}) : await readJson(WATCH_FILE, {});
   watch = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
 }
 
 async function saveWatch() {
   watchDirty = false;
+  if (db) {
+    db.setJson('watch', watch);
+    return;
+  }
   await saveJson(WATCH_FILE, watch);
 }
 
@@ -725,7 +886,6 @@ function trimPlaylist() {
   for (let index = playlist.length - 1; index >= 0; index -= 1) {
     if (!keepIds.has(playlist[index].id)) playlist.splice(index, 1);
   }
-  if (playlist.length > limit) playlist.splice(0, playlist.length - limit);
 }
 
 function addItems(items) {
@@ -764,17 +924,22 @@ function localMediaItem(entry) {
 function linkMediaItem(link, size, duration) {
   return {
     id: link.id,
+    description: link.description || '',
     title: link.title,
-    cover: '',
-    duration: Math.round(duration || 0),
-    keyword: '媒体链接',
-    author: '',
-    authorId: '',
+    cover: link.cover || '',
+    duration: Math.round(duration || link.duration || 0),
+    keyword: link.source === 'archive' ? 'Archive'
+      : link.source === 'youtube' ? 'YouTube'
+        : link.source === 'bilibili' ? 'B站'
+          : '媒体链接',
+    author: link.author || '',
+    authorId: link.authorId || '',
     tags: [],
     addedAt: Number(link.addedAt) || Date.now(),
-    source: 'link',
+    source: link.source || 'link',
     mediaKind: 'link',
     url: link.url,
+    pageUrl: link.pageUrl || link.url,
     ext: link.ext || 'mp4',
     size: Number(size) || 0,
     mimeType: MEDIA_MIME[link.ext] || 'video/mp4'
@@ -958,6 +1123,7 @@ async function syncMedia(options = {}) {
       } else {
         let changed = false;
         if (existing.title !== link.title) {
+          delete existing.verdict;
           existing.title = link.title;
           changed = true;
         }
@@ -975,7 +1141,6 @@ async function syncMedia(options = {}) {
         }
         if (changed) updated += 1;
       }
-      if (!size) scheduleMediaDownload(link);
     }
 
     if (added || removed || updated) {
@@ -1008,138 +1173,7 @@ function startMediaSyncLoop() {
   setInterval(run, MEDIA_SCAN_INTERVAL_MS).unref();
 }
 
-function pumpMediaDownloads() {
-  while (mediaDownloadsActive < MEDIA_DOWNLOAD_CONCURRENCY
-      && mediaDownloadQueue.length) {
-    const job = mediaDownloadQueue.shift();
-    const current = config.mediaLinks.find(link => link.id === job.link.id);
-    if (!current || !current.enabled) {
-      setMediaState(job.link.id, 'error', { error: '链接已停用或删除' });
-      job.resolve({ ok: false, error: '链接已停用或删除' });
-      continue;
-    }
-    mediaDownloadsActive += 1;
-    downloadMediaLink(current, job.force)
-      .catch(error => ({ ok: false, error: error.message }))
-      .then(result => job.resolve(result))
-      .finally(() => {
-        mediaDownloadsActive -= 1;
-        pumpMediaDownloads();
-      });
-  }
-}
-
-function scheduleMediaDownload(link, options = {}) {
-  if (!link || !link.enabled) return Promise.resolve({ ok: false, error: 'disabled' });
-  const existing = mediaDownloadTasks.get(link.id);
-  if (existing) return existing;
-  let resolveJob;
-  const promise = new Promise(resolve => {
-    resolveJob = resolve;
-  }).finally(() => mediaDownloadTasks.delete(link.id));
-  mediaDownloadTasks.set(link.id, promise);
-  setMediaState(link.id, 'queued', { error: '' });
-  mediaDownloadQueue.push({
-    link,
-    force: Boolean(options.force),
-    resolve: resolveJob
-  });
-  pumpMediaDownloads();
-  return promise;
-}
-
-function abortMediaDownload(id) {
-  const controller = mediaDownloadControllers.get(id);
-  if (controller) controller.abort(new Error('media_download_cancelled'));
-  mediaDownloadControllers.delete(id);
-}
-
-async function downloadMediaLink(link, force = false) {
-  const target = mediaLinkPath(link);
-  if (!force) {
-    const existing = await fsp.stat(target).catch(() => null);
-    if (existing && existing.size > 0) {
-      setMediaState(link.id, 'ready', {
-        size: existing.size, total: existing.size, error: ''
-      });
-      return { ok: true, path: target, size: existing.size };
-    }
-  }
-  await fsp.mkdir(MEDIA_DOWNLOAD_DIR, { recursive: true });
-  const partial = `${target}.part`;
-  await fsp.unlink(partial).catch(() => {});
-  const controller = new AbortController();
-  mediaDownloadControllers.set(link.id, controller);
-  setMediaState(link.id, 'downloading', { size: 0, total: 0, error: '' });
-  try {
-    const response = await fetch(link.url, {
-      redirect: 'follow',
-      signal: controller.signal,
-      headers: {
-        'User-Agent': userAgent(),
-        Accept: 'video/*,application/octet-stream,*/*',
-        'Accept-Language': 'zh-CN,zh;q=0.9'
-      }
-    });
-    if (!response.ok) throw new Error(`链接返回 HTTP ${response.status}`);
-    const type = response.headers.get('content-type') || '';
-    if (!/video\/|application\/octet-stream|binary\/octet-stream/i.test(type)) {
-      throw new Error(`链接返回了非视频内容: ${type || '未知类型'}`);
-    }
-    const total = Number(response.headers.get('content-length')) || 0;
-    if (total > MAX_MEDIA_BYTES) throw new Error('视频超过媒体大小限制');
-    if (!response.body) throw new Error('链接没有返回数据');
-    let done = 0;
-    let lastUpdate = 0;
-    const monitor = new Transform({
-      transform(chunk, encoding, callback) {
-        done += chunk.length;
-        if (done > MAX_MEDIA_BYTES) {
-          callback(new Error('视频超过媒体大小限制'));
-          return;
-        }
-        if (Date.now() - lastUpdate > 1000) {
-          lastUpdate = Date.now();
-          setMediaState(link.id, 'downloading', { size: done, total });
-        }
-        callback(null, chunk);
-      }
-    });
-    await pipeline(
-      Readable.fromWeb(response.body),
-      monitor,
-      fs.createWriteStream(partial, { flags: 'w' })
-    );
-    const stat = await fsp.stat(partial);
-    if (!stat.size) throw new Error('下载的媒体文件为空');
-    await fsp.rename(partial, target);
-    const duration = await probeMediaDuration(target, link.ext, stat);
-    const item = playlist.find(entry => entry.id === link.id);
-    if (item) {
-      item.size = stat.size;
-      item.mimeType = MEDIA_MIME[link.ext] || 'video/mp4';
-      if (duration > 0) item.duration = duration;
-      await savePlaylist();
-      playlistChanged();
-    }
-    setMediaState(link.id, 'ready', {
-      size: stat.size, total: stat.size, error: ''
-    });
-    console.log(`Media link downloaded: ${link.title} (${stat.size} bytes)`);
-    return { ok: true, path: target, size: stat.size };
-  } catch (error) {
-    await fsp.unlink(partial).catch(() => {});
-    setMediaState(link.id, 'error', { error: error.message });
-    console.warn(`Media link failed: ${link.title}: ${error.message}`);
-    throw error;
-  } finally {
-    if (mediaDownloadControllers.get(link.id) === controller) {
-      mediaDownloadControllers.delete(link.id);
-    }
-  }
-}
-
-async function ensureMediaFile(id, signal) {
+async function ensureMediaFile(id) {
   if (!MEDIA_ID_RE.test(String(id))) {
     throw new ApiError(400, 'invalid_id', '无效的媒体 ID');
   }
@@ -1159,22 +1193,7 @@ async function ensureMediaFile(id, signal) {
     }
     return file;
   }
-  const link = config.mediaLinks.find(entry => entry.id === id);
-  if (!link || !link.enabled) {
-    throw new ApiError(404, 'item_not_found', '媒体链接不存在或已停用');
-  }
-  const file = mediaLinkPath(link);
-  const stat = await fsp.stat(file).catch(() => null);
-  if (stat && stat.size > 0) return file;
-  const result = await scheduleMediaDownload(link);
-  if (signal && signal.aborted) {
-    throw new ApiError(499, 'prepare_cancelled', '视频准备已取消');
-  }
-  if (!result || !result.ok) {
-    throw new ApiError(502, 'media_download_failed',
-      (result && result.error) || '媒体下载失败');
-  }
-  return file;
+  throw new ApiError(404, 'not_local', '不是本地视频');
 }
 
 function mediaStatus() {
@@ -1401,7 +1420,16 @@ async function getPage() {
   await ensureChrome();
   if (page && page.isOpen()) return page;
   if (pageConnecting) return pageConnecting;
-  pageConnecting = (async () => {
+  pageConnecting = openAutomationPage();
+  try {
+    page = await pageConnecting;
+    return page;
+  } finally {
+    pageConnecting = null;
+  }
+}
+
+async function openAutomationPage() {
     const target = await httpJson(`http://127.0.0.1:${CHROME_PORT}/json/new?about:blank`, {
       method: 'PUT'
     });
@@ -1416,14 +1444,24 @@ async function getPage() {
     });
     await connection.send('Page.enable');
     await connection.send('Runtime.enable');
-    page = connection;
+    await connection.send('Network.setBlockedURLs', {
+      urls:['*://*.douyinvod.com/*', '*://*.douyin.com/aweme/v1/play/*']
+    });
     return connection;
-  })();
-  try {
-    return await pageConnecting;
-  } finally {
-    pageConnecting = null;
-  }
+}
+
+let detailPage;
+let detailChain = Promise.resolve();
+function withDetailPage(action) {
+  const task = detailChain.then(async () => {
+    if (!detailPage?.isOpen()) {
+      await ensureChrome();
+      detailPage = await openAutomationPage();
+    }
+    return action(detailPage);
+  });
+  detailChain = task.catch(()=>{});
+  return task;
 }
 
 function waitForResponse(cdp, pattern, timeoutMs) {
@@ -1489,6 +1527,29 @@ async function getDouyinCookies() {
   return result.cookies || [];
 }
 
+async function getSourceBrowserCookies(provider) {
+  const cdp = await getPage();
+  const domain = provider === 'youtube'
+    ? 'https://www.youtube.com' : 'https://www.bilibili.com';
+  const result = await cdp.send('Network.getCookies', { urls: [domain] });
+  return result.cookies || [];
+}
+
+async function openSourceLogin(provider) {
+  if (provider !== 'youtube' && provider !== 'bilibili') {
+    throw new ApiError(400, 'invalid_provider', '该平台不支持浏览器登录');
+  }
+  if (!sources) {
+    throw new ApiError(503, 'sources_unavailable', '片源模块未启动');
+  }
+  const loginUrl = sources.loginUrl(provider);
+  await withPageLock(async () => {
+    const cdp = await getPage();
+    await cdp.send('Page.navigate', { url: loginUrl });
+  });
+  return { ok: true, provider, url: loginUrl };
+}
+
 async function isLoggedIn() {
   const cookies = await getDouyinCookies();
   return cookies.some(cookie => cookie.name === 'sessionid' || cookie.name === 'sessionid_ss');
@@ -1543,10 +1604,11 @@ async function searchDouyin(keyword) {
 async function searchDouyinOnce(cdp, clean) {
   await cdp.send('Page.navigate', { url: 'about:blank' });
   await delay(200);
-  const responsePromise = waitForResponse(cdp, '/aweme/v1/web/search/item/', 25000);
   const address = `https://www.douyin.com/search/${encodeURIComponent(clean)}?type=video`;
-  await cdp.send('Page.navigate', { url: address });
-  const response = await responsePromise;
+  const [response] = await Promise.all([
+    waitForResponse(cdp, '/aweme/v1/web/search/item/', 25000),
+    cdp.send('Page.navigate', { url: address })
+  ]);
   const body = await getResponseBody(cdp, response.requestId);
   let json;
   try {
@@ -1580,8 +1642,7 @@ async function resolveDetail(id) {
   if (cached && cached.expires > Date.now()) return cached.value;
   const pending = pendingDetails.get(id);
   if (pending) return pending;
-  const task = withPageLock(async () => {
-    const cdp = await getPage();
+  const task = withDetailPage(async cdp => {
     const current = await cdp.send('Runtime.evaluate', {
       expression: 'location.href',
       returnByValue: true
@@ -1590,31 +1651,31 @@ async function resolveDetail(id) {
       await cdp.send('Page.navigate', { url: 'https://www.douyin.com/' });
       await delay(1200);
     }
-    const responsePromise = waitForResponse(cdp, '/aweme/v1/web/aweme/detail/', 35000);
-    await cdp.send('Page.navigate', { url: `https://www.douyin.com/video/${id}` });
     try {
-      const response = await responsePromise;
-      const body = await getResponseBody(cdp, response.requestId);
-      const json = JSON.parse(responseBodyText(body));
-      if (json.status_code !== 0 || !json.aweme_detail) {
-        throw new ApiError(502, 'detail_error',
-          json.status_msg || `视频详情返回错误 ${json.status_code}`);
-      }
-      return { info: json.aweme_detail, urls: extractUrls(json.aweme_detail.video || {}) };
-    } catch (error) {
       const expression = `fetch('/aweme/v1/web/aweme/detail/?aweme_id=${id}'
         + '&device_platform=webapp&aid=6383&channel=channel_pc_web',
-        {credentials: 'include'}).then(response => response.text())`;
+        {credentials: 'include', signal: AbortSignal.timeout(6000)}).then(response => response.text())`;
       const result = await cdp.send('Runtime.evaluate', {
         expression,
         awaitPromise: true,
         returnByValue: true
       });
-      if (!result.result || result.result.type !== 'string') throw error;
-      const json = JSON.parse(result.result.value);
-      if (json.status_code !== 0 || !json.aweme_detail) throw error;
-      return { info: json.aweme_detail, urls: extractUrls(json.aweme_detail.video || {}) };
+      const info = JSON.parse(result.result.value).aweme_detail;
+      const urls = extractUrls(info?.video || {});
+      if (String(info?.aweme_id) === id && urls.length) return {info, urls};
+    } catch {
+      // Some sessions only return metadata during navigation.
     }
+    const [response] = await Promise.all([
+      waitForResponse(cdp, '/aweme/v1/web/aweme/detail/', 35000),
+      cdp.send('Page.navigate', { url: `https://www.douyin.com/video/${id}` })
+    ]);
+    const body = await getResponseBody(cdp, response.requestId);
+    const json = JSON.parse(responseBodyText(body));
+    if (json.status_code !== 0 || String(json.aweme_detail?.aweme_id) !== id) {
+      throw new ApiError(502, 'detail_error', json.status_msg || '视频详情返回错误');
+    }
+    return { info: json.aweme_detail, urls: extractUrls(json.aweme_detail.video || {}) };
   });
   pendingDetails.set(id, task);
   try {
@@ -1626,189 +1687,128 @@ async function resolveDetail(id) {
   }
 }
 
+async function savedDouyinUrl(id) {
+  const detail = detailCache.get(id);
+  const saved = playlist.find(item=>item.id===id)?.urls;
+  const urls = detail?.expires > Date.now() ? detail.value.urls : saved;
+  const cdn = /^https:\/\/[\w.-]+\.douyinvod\.com\//i;
+  const play = /^https:\/\/www\.douyin\.com\/aweme\/v1\/play\//i;
+  const addresses = [urls?.find(url=>cdn.test(url)),
+    ...(saved || []).filter(url=>play.test(url)).slice(0,2)].filter(Boolean);
+  if (!addresses.length) return '';
+  const controller = new AbortController();
+  try {
+    return await Promise.any(addresses.map(async address => {
+      const response = await fetch(address, {
+        headers:{Range:'bytes=0-1', Referer:'https://www.douyin.com/'},
+        signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])
+      });
+      await response.body?.cancel();
+      if (response.ok && cdn.test(response.url) &&
+          /^video\//i.test(response.headers.get('content-type'))) return response.url;
+      throw new Error('Expired video URL');
+    }));
+  } catch {
+    if (detailCache.get(id) === detail) detailCache.delete(id);
+    return '';
+  } finally {
+    controller.abort();
+  }
+}
+
+async function directDouyinUrl(id) {
+  return await savedDouyinUrl(id) || (await resolveDetail(id)).urls[0];
+}
+
 async function fetchWithRedirects(address, headers, count = 0, signal) {
   if (count > 5) throw new Error('视频重定向过多');
   const response = await fetch(address, { headers, redirect: 'manual', signal });
   if ([301, 302, 303, 307, 308].includes(response.status)) {
     const location = response.headers.get('location');
+    await response.body?.cancel();
     if (!location) throw new Error('视频重定向缺少地址');
     const next = new URL(location, address);
     const nextHeaders = { ...headers };
-    if (!next.hostname.endsWith('douyin.com')) delete nextHeaders.Cookie;
+    if (!isDouyinOrigin(next)) delete nextHeaders.Cookie;
     return fetchWithRedirects(next.toString(), nextHeaders, count + 1, signal);
   }
   return response;
 }
 
-async function downloadToFile(address, destination, cookie, signal) {
-  let offset = 0;
+function isDouyinOrigin(url) {
+  return url.protocol === 'https:' && /(^|\.)douyin\.com$/i.test(url.hostname);
+}
+
+// Fragmented MP4 can be muxed into a non-seekable pipe without intermediate files.
+async function muxTracks(tracks, response, signal, referer) {
+  const args = ['-nostdin', '-loglevel', 'error', '-xerror'];
+  for (const track of tracks) {
+    args.push('-rw_timeout', '20000000', '-user_agent', track.http_headers?.['User-Agent'] || userAgent());
+    if (referer) args.push('-referer', referer);
+    args.push('-i', track.url);
+  }
+  args.push('-map', '0:v:0', '-map', '1:a:0', '-c', 'copy',
+    '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
+  const child = spawn(sources.tools.ffmpeg || 'ffmpeg', args, {
+    windowsHide:true, stdio:['ignore','pipe','ignore'], signal
+  });
+  const done = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => code === 0 ? resolve() :
+      reject(new ApiError(502, 'mux_failed', '音视频合并失败')));
+  });
+  response.setHeader('Content-Type', 'video/mp4');
+  response.setHeader('Accept-Ranges', 'none');
   try {
-    offset = (await fsp.stat(destination)).size;
-  } catch {}
-  const headers = {
-    'User-Agent': userAgent(),
-    Referer: 'https://www.douyin.com/',
-    Accept: '*/*',
-    'Accept-Language': 'zh-CN,zh;q=0.9'
-  };
-  if (cookie) headers.Cookie = cookie;
-  if (offset > 0) headers.Range = `bytes=${offset}-`;
+    await Promise.all([done, pipeline(child.stdout, response, {end:false, signal})]);
+    response.end();
+  } finally {
+    if (child.exitCode === null) child.kill();
+  }
+}
+
+async function relayVideo(id, request, response, candidate) {
   const controller = new AbortController();
-  const onExternalAbort = () => controller.abort(
-    signal && signal.reason ? signal.reason : new Error('prepare_cancelled'));
-  if (signal) {
-    if (signal.aborted) onExternalAbort();
-    else signal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-  let idleTimer = null;
-  const resetIdleTimer = () => {
-    if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      controller.abort(new Error('视频下载空闲超时'));
-    }, 30000);
-  };
-  const totalTimer = setTimeout(() => {
-    controller.abort(new Error('视频下载总超时'));
-  }, 10 * 60 * 1000);
-  resetIdleTimer();
-  try {
-    const response = await fetchWithRedirects(address, headers, 0, controller.signal);
-    if (response.status === 416) {
-      await fsp.unlink(destination).catch(() => {});
-      if (offset > 0) return downloadToFile(address, destination, cookie, signal);
-      throw new Error('视频服务器拒绝了续传');
+  const signal = controller.signal;
+  response.once('close', () => controller.abort());
+  response.setHeader('Cache-Control', 'private, no-store');
+  const link = playbackLink(id) || (candidate?.mediaKind === 'remote' &&
+    {...candidate,source:candidate.provider,enabled:true});
+  const headers = {'User-Agent':userAgent(), 'Accept-Encoding':'identity'};
+  if (request.headers.range) headers.Range = request.headers.range;
+  let address;
+  if (/^\d{8,25}$/.test(id)) {
+    address = await directDouyinUrl(id);
+    headers.Referer = 'https://www.douyin.com/';
+    if (isDouyinOrigin(new URL(address))) {
+      headers.Cookie = (await getDouyinCookies()).map(c=>`${c.name}=${c.value}`).join('; ');
     }
-    if (response.status !== 200 && response.status !== 206) {
-      throw new Error(`视频请求返回 HTTP ${response.status}`);
+  } else if (!link?.enabled) {
+    throw new ApiError(404, 'item_not_found', '链接已停用');
+  } else if (['bilibili','youtube'].includes(link.source)) {
+    if (link.source === 'bilibili') {
+      headers.Referer = 'https://www.bilibili.com/';
+      address = await sources.biliPlayback(link.url).catch(()=>'');
     }
-    const type = response.headers.get('content-type') || '';
-    if (!/video\/|application\/octet-stream/i.test(type)) {
-      throw new Error(`视频地址返回了非视频内容: ${type}`);
+    if (!address) {
+      const tracks = await sources.playbackTracks(link, signal);
+      if (tracks.length === 2) return muxTracks(tracks, response, signal, headers.Referer);
+      address = tracks[0].url;
+      headers['User-Agent'] = tracks[0].http_headers?.['User-Agent'] || userAgent();
     }
-    const length = Number(response.headers.get('content-length')) || 0;
-    if (length > MAX_VIDEO_BYTES) throw new Error('视频超过大小限制');
-    if (!response.body) throw new Error('视频服务器没有返回数据');
-    const append = response.status === 206 && offset > 0;
-    const monitor = new Transform({
-      transform(chunk, encoding, callback) {
-        resetIdleTimer();
-        callback(null, chunk);
-      }
-    });
-    await pipeline(
-      Readable.fromWeb(response.body),
-      monitor,
-      fs.createWriteStream(destination, { flags: append ? 'a' : 'w' })
-    );
-  } finally {
-    if (idleTimer) clearTimeout(idleTimer);
-    clearTimeout(totalTimer);
-    if (signal) signal.removeEventListener('abort', onExternalAbort);
+  } else address = link.url;
+  const upstream = await fetchWithRedirects(address, headers, 0, signal);
+  const type = upstream.headers.get('content-type') || '';
+  if (![200,206].includes(upstream.status) || !/^(video\/|(?:application|binary)\/octet-stream)/i.test(type)) {
+    await upstream.body?.cancel();
+    throw new ApiError(upstream.status === 416 ? 416 : 502,'stream_failed','视频源不可用');
   }
-}
-
-async function ensureVideoCached(id, signal) {
-  if (MEDIA_ID_RE.test(String(id))) {
-    return ensureMediaFile(String(id), signal);
+  response.statusCode = upstream.status;
+  response.setHeader('Content-Type', type.startsWith('video/') ? type : 'application/octet-stream');
+  for (const name of ['content-length','content-range','accept-ranges']) {
+    if (upstream.headers.has(name)) response.setHeader(name, upstream.headers.get(name));
   }
-  if (!/^\d{8,25}$/.test(String(id))) {
-    throw new ApiError(400, 'invalid_id', '无效的视频 ID');
-  }
-  const target = path.join(CACHE_DIR, `${id}.mp4`);
-  try {
-    const stat = await fsp.stat(target);
-    if (stat.size > 0) {
-      if (smart) smart.touchCache(id);
-      return target;
-    }
-  } catch {}
-  let entry = pendingCaches.get(id);
-  if (!entry) {
-    const controller = new AbortController();
-    const task = downloadVideoToCache(id, target, controller.signal)
-      .finally(() => {
-        if (pendingCaches.get(id) === entry) pendingCaches.delete(id);
-      });
-    entry = { task, controller, waiters: 0 };
-    pendingCaches.set(id, entry);
-  }
-  entry.waiters += 1;
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    if (signal) signal.removeEventListener('abort', release);
-    entry.waiters -= 1;
-    if (entry.waiters > 0 || pendingCaches.get(id) !== entry) return;
-    // Every caller went away. Stop a download that only exists to serve a
-    // prepare request the TV has already abandoned.
-    pendingCaches.delete(id);
-    entry.controller.abort(new Error('prepare_cancelled'));
-  };
-  if (signal) {
-    if (signal.aborted) {
-      release();
-      throw new ApiError(499, 'prepare_cancelled', '视频准备已取消');
-    }
-    signal.addEventListener('abort', release, { once: true });
-  }
-  try {
-    return await entry.task;
-  } finally {
-    release();
-  }
-}
-
-async function downloadVideoToCache(id, target, signal) {
-  const detail = await resolveDetail(id);
-  if (!detail.urls.length) {
-    throw new ApiError(404, 'no_play_url', '这个视频没有可用的播放地址');
-  }
-  await fsp.mkdir(CACHE_DIR, { recursive: true });
-  const cookies = (await getDouyinCookies())
-    .map(cookie => `${cookie.name}=${cookie.value}`)
-    .join('; ');
-  const partial = `${target}.part`;
-  let lastError;
-  for (const address of detail.urls) {
-    if (signal && signal.aborted) {
-      throw new ApiError(499, 'prepare_cancelled', '视频准备已取消');
-    }
-    try {
-      await fsp.unlink(partial).catch(() => {});
-      await downloadToFile(address, partial, cookies, signal);
-      await finishPartial(partial, target);
-      const size = (await fsp.stat(target)).size;
-      if (smart) smart.recordCacheDownload(id, size);
-      console.log(`Cached video ${id} (${size} bytes)`);
-      return target;
-    } catch (error) {
-      lastError = error;
-      await fsp.unlink(partial).catch(() => {});
-      if (signal && signal.aborted) break;
-      console.warn(`Video candidate failed for ${id}: ${error.message}`);
-    }
-  }
-  throw new ApiError(502, 'download_failed',
-    lastError ? lastError.message : '视频下载失败');
-}
-
-async function finishPartial(partial, target) {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      await fsp.rename(partial, target);
-      return;
-    } catch (error) {
-      const existing = await fsp.stat(target).catch(() => null);
-      if (existing && existing.size > 0) {
-        // Another caller or a previous download already produced a valid file.
-        await fsp.unlink(partial).catch(() => {});
-        return;
-      }
-      if (attempt === 4) throw error;
-      await delay(200 * (attempt + 1));
-    }
-  }
+  await pipeline(Readable.fromWeb(upstream.body), response, {signal});
 }
 
 function serveFile(request, response, file) {
@@ -1817,7 +1817,7 @@ function serveFile(request, response, file) {
   const ext = path.extname(file).slice(1).toLowerCase();
   response.setHeader('Content-Type', MEDIA_MIME[ext] || 'video/mp4');
   response.setHeader('Accept-Ranges', 'bytes');
-  response.setHeader('Cache-Control', 'public, max-age=3600');
+  response.setHeader('Cache-Control', 'private, no-store');
   if (range) {
     const match = /bytes=(\d*)-(\d*)/.exec(range);
     const start = match && match[1] ? Number(match[1]) : 0;
@@ -1860,6 +1860,7 @@ async function status() {
     smart: smart ? smart.status() : null,
     autoSearch: config.autoSearch,
     playlistLimit: config.playlistLimit,
+    schedule: scheduleInfo(config.schedule),
     chromePort: CHROME_PORT,
     serverUrl: `http://${lanAddress()}:${PORT}`,
     tvOnline: Boolean(tv),
@@ -1870,7 +1871,6 @@ async function status() {
       playing: tv.playing,
       position: tv.position,
       duration: tv.duration,
-      mode: tv.mode,
       sleepRemaining: tv.sleepRemaining
     } : null,
     version: '0.19.0'
@@ -1899,8 +1899,8 @@ function sendJson(response, status, value) {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
     'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, X-Device-Id',
+    ...(!PUBLIC_MODE && {'Access-Control-Allow-Origin': '*'}),
+    'Access-Control-Allow-Headers': 'Content-Type, X-Device-Id, X-Admin-Token, Authorization',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS'
   });
   response.end(body);
@@ -1915,6 +1915,10 @@ function sendError(response, error) {
     sendJson(response, error.status, { error: error.code, message: error.message });
     return;
   }
+  if (error instanceof SourceError) {
+    sendJson(response, error.status, { error: error.code, message: error.message });
+    return;
+  }
   console.error(error);
   sendJson(response, 500, { error: 'server_error', message: error.message });
 }
@@ -1923,8 +1927,16 @@ function servePublicFile(response, name) {
   const file = path.join(PUBLIC_DIR, name);
   try {
     const body = fs.readFileSync(file);
+    const ext = path.extname(file).toLowerCase();
+    const type = ext === '.js'
+      ? 'text/javascript; charset=utf-8'
+      : ext === '.css'
+        ? 'text/css; charset=utf-8'
+        : ext === '.html'
+          ? 'text/html; charset=utf-8'
+          : 'application/octet-stream';
     response.writeHead(200, {
-      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Type': type,
       'Content-Length': body.length,
       'Cache-Control': 'no-store'
     });
@@ -1960,13 +1972,19 @@ async function openLoginPage() {
 }
 
 async function runAutoSearch(entry, force = false) {
+  if (!smart?.config.enabled) return;
   const now = Date.now();
   const interval = Math.max(1, Number(entry.intervalMinutes) || 60) * 60000;
   if (!force && Number(entry.lastRun) && now - Number(entry.lastRun) < interval) return;
   entry.lastRun = now;
   await saveConfig();
   try {
-    const items = await searchDouyin(entry.keyword);
+    const known = new Set(playlist.map(item=>item.id));
+    const items = (await searchLibrary(entry.keyword)).filter(item=>!known.has(item.id)
+      && !smart.reviews[item.id] && config.catalog.decisions[item.id] !== 'block')
+      .sort((a,b)=>Number(b.duration>=300 && b.duration<=1200)-Number(a.duration>=300 && a.duration<=1200))
+      .slice(0,smart.config.maxBatch * 2);
+    if (!smart.config.enabled) return;
     const reviewed = await smartReview(items, '', 'auto');
     const candidates = smart
       ? smart.dedupeItems(reviewed.allowed, '').items
@@ -1991,10 +2009,29 @@ async function runAutoSearch(entry, force = false) {
   }
 }
 
+async function screenMediaLinks() {
+  if (!smart.config.enabled) return;
+  const links = new Map(config.mediaLinks.filter(link=>link.enabled).map(link=>[link.id,link]));
+  const candidates = playlist.filter(item=>item.mediaKind==='link' && !item.verdict && links.has(item.id))
+    .slice(0,smart.config.maxBatch)
+    .map(item=>({...item,description:links.get(item.id).description}));
+  if (!candidates.length) return;
+  const result = await smart.classify(candidates,{source:'link'});
+  for (const candidate of candidates) {
+    const item = playlist.find(entry=>entry.id===candidate.id);
+    if (item && !item.verdict && item.title===candidate.title) {
+      item.verdict = result.verdicts.get(item.id);
+    }
+  }
+  await savePlaylist();
+  playlistChanged();
+}
+
 async function checkAuto(force = false) {
   if (autoRunning) return;
   autoRunning = true;
   try {
+    await screenMediaLinks();
     for (const entry of config.autoSearch) {
       await runAutoSearch(entry, force);
     }
@@ -2021,53 +2058,184 @@ function lanAddress() {
   return candidates[0];
 }
 
-async function insertApprovedReviews(reviews, note) {
-  let added = 0;
-  const groups = new Map();
-  for (const review of reviews || []) {
-    const deviceId = review.deviceId || '';
-    if (!groups.has(deviceId)) groups.set(deviceId, []);
-    groups.get(deviceId).push({
-      ...review.item,
-      keyword: review.item.keyword || '人工审核',
-      devices: deviceId ? [deviceId] : [],
-      verdict: {
-        ...(review.verdict || {}),
-        decision: 'allow',
-        source: 'admin',
-        confidence: 1,
-        reason: note || '家长审核通过',
-        at: Date.now()
-      }
-    });
-  }
-  for (const [deviceId, items] of groups) {
-    const inserted = await smart.insertItems(items, deviceId, '');
-    added += inserted.added || 0;
-  }
-  return added;
-}
 
 const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
+    if (PUBLIC_MODE && request.headers['x-forwarded-proto'] !== 'https') {
+      return sendJson(response,403,{error:'https_required'});
+    }
     if (request.method === 'OPTIONS') {
+      if (PUBLIC_MODE) return sendJson(response,403,{error:'same_origin_only'});
       response.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Content-Type, X-Device-Id',
+        'Access-Control-Allow-Headers': 'Content-Type, X-Device-Id, X-Admin-Token, Authorization',
         'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS'
       });
       response.end();
       return;
     }
     const route = `${request.method} ${url.pathname}`;
+    const protection = routeProtection(request.method, url.pathname);
+    const device = deviceIdFrom(request);
+    const parentAuth = ADMIN_TOKEN_HASH && isAdminAuthorized(request);
+    const digest = deviceDigest(request);
+    const paired = digest && config.pairing.keys[device] === digest;
+    if (PUBLIC_MODE && route === 'GET /api/health') return sendJson(response,200,{ok:true});
+    const previewKey = url.searchParams.get('preview');
+    const previewGrant = previewKey && previews.get(previewKey);
+    const previewAllowed = previewGrant && previewGrant.until > Date.now()
+      && route === `GET /api/video/${previewGrant.id}`;
+    if (PUBLIC_MODE && url.pathname.startsWith('/api/') && route !== 'GET /api/auth/status'
+        && !parentAuth && !paired && !previewAllowed
+        && !(route === 'GET /api/playlist' && device && digest)) {
+      return sendJson(response,403,{error:'pairing_required'});
+    }
+    if (PUBLIC_MODE && paired && !parentAuth &&
+        (route==='GET /api/tv-state' || route==='POST /api/smart/recommend')) {
+      return sendJson(response,403,{error:'admin_required'});
+    }
+    if (route === 'GET /api/playlist' && device && digest && !paired && !parentAuth) {
+      pairingRequests.set(device,{digest,at:Date.now(),ip:request.socket.remoteAddress});
+      if (pairingRequests.size>100) pairingRequests.delete(pairingRequests.keys().next().value);
+    }
+    if (config.pairing.required && !parentAuth && !paired &&
+        (protection==='tv' || ['/api/playlist','/api/progress','/api/tv-state','/api/events','/api/playback/event'].includes(url.pathname)
+        || url.pathname.startsWith('/api/prepare/') || url.pathname.startsWith('/api/subtitle/'))) {
+      if (route==='GET /api/playlist') {
+        return sendJson(response,200,{items:[],blocked:true,blockReason:'pairing'});
+      }
+      return sendJson(response,403,{error:'pairing_required',message:'请在家长端配对'});
+    }
+    if (protection === 'admin' && !isAdminAuthorized(request)) {
+      sendJson(response, 401, {
+        error: 'unauthorized',
+        message: '需要管理员登录'
+      });
+      return;
+    }
+    if (protection === 'tv' && !isAdminAuthorized(request) && !hasTvDevice(request)) {
+      sendJson(response, 401, {
+        error: 'device_unauthorized',
+        message: '需要设备标识或管理员登录'
+      });
+      return;
+    }
+    if (route === 'GET /auth.js') {
+      servePublicFile(response, 'auth.js');
+      return;
+    }
+    if (route === 'GET /api/auth/status') {
+      sendJson(response, 200, {
+        ok: true,
+        required: Boolean(ADMIN_TOKEN_HASH),
+        authenticated: isAdminAuthorized(request)
+      });
+      return;
+    }
     if (route === 'GET /') {
+      return servePublicFile(response, 'family.html');
+    }
+    if (['GET /family.js','GET /family.css','GET /icons.js'].includes(route)) {
+      return servePublicFile(response, url.pathname.slice(1));
+    }
+    if (route === 'GET /advanced') {
       serveAdmin(response);
       return;
     }
     if (route === 'GET /remote' || route === 'GET /remote.html') {
       servePublicFile(response, 'remote.html');
       return;
+    }
+    if (route === 'GET /api/db/health') {
+      return sendJson(response, 200, { ok: true, ...(db ? db.stats() : { disabled: true }) });
+    }
+    if (route === 'GET /api/seeds') {
+      return sendJson(response, 200, { ok: true, ...seeds });
+    }
+    if (route === 'GET /api/series') {
+      const device = deviceIdFrom(request);
+      const visible = playlist
+        .filter(item => canPlay(item, device))
+        .map(item => publicItem(item, device));
+      return sendJson(response, 200, { ok: true, series: catalog.buildSeriesList(visible) });
+    }
+    if (route === 'GET /api/growth/passport') {
+      const device = deviceIdFrom(request);
+      const child = profileKey(device);
+      return sendJson(response, 200, { ok: true, passport: growth.getPassport(child) });
+    }
+    if (route === 'GET /api/growth/digest') {
+      const device = deviceIdFrom(request);
+      const child = profileKey(device);
+      const todayDate = dayKey(Date.now());
+      const watchedToday = [];
+      for (const [dev, history] of Object.entries(watch)) {
+        if (profileKey(dev) !== child) continue;
+        const recentList = Array.isArray(history.recent) ? history.recent : [];
+        for (const rec of recentList) {
+          if (dayKey(rec.lastAt || 0) === todayDate) {
+            const match = playlist.find(p => p.id === rec.id);
+            watchedToday.push({
+              id: rec.id,
+              title: rec.title || match?.title || '',
+              topic: match ? catalog.describe(match).topic : '探索',
+              ms: rec.watchMs || 0
+            });
+          }
+        }
+      }
+      const digest = await growth.getOrCreateDailyDigest({
+        date: todayDate,
+        profileId: child,
+        watchedItems: watchedToday
+      });
+      return sendJson(response, 200, { ok: true, digest });
+    }
+    if (route === 'POST /api/growth/reward') {
+      const body = await readBody(request);
+      const device = String(body.deviceId || url.searchParams.get('deviceId') || '');
+      const child = profileKey(device);
+      const minutes = Math.max(5, Math.min(60, Number(body.minutes) || 10));
+      const label = cleanText(body.label || '好习惯奖励', 40) || '好习惯奖励';
+      const todayDate = dayKey(Date.now());
+      const current = config.extraTime[child];
+      const existing = current?.date === todayDate ? Number(current.minutes) || 0 : 0;
+      const nextMinutes = Math.min(90, existing + minutes);
+      config.extraTime[child] = { date: todayDate, minutes: nextMinutes };
+      await saveConfig();
+      const passport = growth.recordRewardTicket({ profileId: child, label, minutes });
+      playlistChanged();
+      return sendJson(response, 200, {
+        ok: true,
+        minutes,
+        totalBonusMinutes: nextMinutes,
+        label,
+        passport,
+        budget: viewing(device)
+      });
+    }
+    if (request.method === 'GET' && url.pathname.startsWith('/api/challenges/')) {
+      const id = decodeURIComponent(url.pathname.slice('/api/challenges/'.length));
+      const item = playlist.find(entry => entry.id === id);
+      if (!item) throw new ApiError(404, 'item_not_found', '视频不在片库中');
+      const challenge = await growth.getOrCreateChallenge(item);
+      return sendJson(response, 200, { ok: true, challenge });
+    }
+    if (request.method === 'POST' && url.pathname.startsWith('/api/challenges/') && url.pathname.endsWith('/answer')) {
+      const id = decodeURIComponent(url.pathname.slice('/api/challenges/'.length, -'/answer'.length));
+      const item = playlist.find(entry => entry.id === id);
+      if (!item) throw new ApiError(404, 'item_not_found', '视频不在片库中');
+      const body = await readBody(request);
+      const device = deviceIdFrom(request);
+      const child = profileKey(device);
+      const answerResult = growth.answerChallenge({
+        profileId: child,
+        item,
+        selectedIndex: Number(body.selectedIndex)
+      });
+      if (!answerResult) throw new ApiError(404, 'challenge_not_found', '尚未生成探索挑战');
+      return sendJson(response, 200, { ok: true, ...answerResult });
     }
     if (route === 'GET /api/health') {
       const smartStatus = smart ? smart.status() : null;
@@ -2087,7 +2255,17 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     if (route === 'GET /api/status') {
-      sendJson(response, 200, await status());
+      if (PUBLIC_MODE && !parentAuth) {
+        return sendJson(response,200,{ok:true,playlistCount:playlist.filter(item=>canPlay(item,device)).length});
+      }
+      const info=await status();
+      if (!parentAuth) {
+        delete info.devices;
+        delete info.autoSearch;
+        delete info.smart;
+        delete info.tv;
+      }
+      sendJson(response, 200, info);
       return;
     }
     if (route === 'GET /api/events') {
@@ -2096,28 +2274,195 @@ const server = http.createServer(async (request, response) => {
         'Cache-Control': 'no-cache, no-transform',
         'Connection': 'keep-alive',
         'X-Accel-Buffering': 'no',
-        'Access-Control-Allow-Origin': '*'
+        ...(!PUBLIC_MODE && {'Access-Control-Allow-Origin': '*'})
       });
       response.write('retry: 3000\n\n');
       response.write('event: hello\ndata: {"ok":true}\n\n');
       eventClients.add(response);
+      if (paired && !parentAuth) response.tvDevice = device;
       request.on('close', () => eventClients.delete(response));
       return;
     }
+    if (route === 'POST /api/feedback') {
+      const device = deviceIdFrom(request);
+      const {id, value} = await readBody(request);
+      const item = playlist.find(entry => entry.id === id);
+      if (!device || !canPlay(item, device) || !['like','hard','skip','clear'].includes(value)) {
+        throw new ApiError(400, 'bad_feedback', '请选择有效的节目');
+      }
+      const child = profileKey(device);
+      const signals = config.catalog.signals[child] ||= {};
+      if (value === 'clear') delete signals[id];
+      else signals[id] = {value, at:Date.now(), title:item.title, topic:catalog.describe(item).topic};
+      await saveConfig();
+      playlistChanged();
+      return sendJson(response, 200, {ok:true});
+    }
+    if (route === 'POST /api/pairing') {
+      const {id,code,required,remove}=await readBody(request);
+      const policy=config.pairing;
+      if (id) {
+        const pending=pairingRequests.get(id);
+        if (remove) {
+          delete policy.keys[id];
+          pairingRequests.delete(id);
+          for (const stream of eventClients) if (stream.tvDevice === id) stream.end();
+        }
+        else {
+          if (!pending || Date.now()-pending.at>180000 || pending.digest.slice(0,6)!==code) {
+            throw new ApiError(400,'expired','请核对电视上的配对码');
+          }
+          policy.keys[id]=pending.digest;
+          pairingRequests.delete(id);
+        }
+      }
+      if (typeof required==='boolean') policy.required=PUBLIC_MODE || required;
+      await saveConfig();
+      playlistChanged();
+      return sendJson(response,200,{ok:true});
+    }
+    if (route === 'POST /api/viewing/request') {
+      if (!device) throw new ApiError(400,'device_required','缺少设备标识');
+      const reason=scheduleInfo(config.schedule).blocked?'schedule':viewing(device).exhausted?'daily':'';
+      if (reason) timeRequests.set(device,{reason,at:Date.now()});
+      return sendJson(response,200,{ok:true});
+    }
+    if (route === 'GET /api/weekly' || route === 'DELETE /api/weekly') {
+      const clear = request.method === 'DELETE';
+      const report = weeklyReport(profileKey(url.searchParams.get('deviceId') || ''),clear);
+      if (clear) await saveWatch();
+      return sendJson(response,200,report);
+    }
+    if (route === 'POST /api/preview') {
+      const {id} = await readBody(request);
+      if (!playlist.some(item=>item.id===id) && !smart.reviews[id]?.item) throw new ApiError(404,'missing','节目已移除');
+      for (const [key,p] of previews) if (p.until<Date.now()) previews.delete(key);
+      const key = crypto.randomUUID();
+      previews.set(key,{id,until:Date.now()+900000});
+      return sendJson(response,200,{url:`/api/video/${encodeURIComponent(id)}?preview=${key}`});
+    }
+    if (route === 'POST /api/subscriptions') {
+      if (!parentAuth) throw new ApiError(403,'admin_required','请先配置管理员登录');
+      const {action,uid,name,deviceId} = await readBody(request);
+      if (typeof uid!=='string' || !/^[1-9]\d{0,18}$/.test(uid)) throw new ApiError(400,'uid','UID 无效');
+      const records = config.subscriptions;
+      let record = records.find(r=>r.uid===uid);
+      if (action==='lookup') return sendJson(response,200,await sources.biliAuthor(uid));
+      if (action==='add') {
+        const info = await sources.biliAuthor(uid);
+        if (info.name!==name || records.some(r=>r.uid===uid)) throw new ApiError(409,'changed','作者已变化或已订阅');
+        record = {...info,deviceId,page:1};
+        records.push(record);
+      } else if (!record) throw new ApiError(404,'missing','订阅已取消');
+      else if (action==='remove') records.splice(records.indexOf(record),1);
+      else if (action==='pause' || action==='resume') record.paused=action==='pause';
+      else if (action!=='sync') throw new ApiError(400,'invalid','无效操作');
+      await saveConfig();
+      if (action!=='remove') await subscriptions.sync(record);
+      return sendJson(response,200,{ok:true});
+    }
+    if (route === 'GET /api/catalog') {
+      const device = url.searchParams.get('deviceId') || '';
+      const profile = smart.profileFor(device);
+      const policy = config.catalog;
+      const candidates = new Map(playlist.map(item=>[item.id,item]));
+      for (const review of Object.values(smart.reviews)) {
+        if (!review.item || candidates.has(review.id) || review.source==='link' ||
+            !ITEM_ID_RE.test(review.id) || !['retry','unavailable'].includes(review.status) ||
+            smart.profileFor(review.deviceId).id !== profile.id) continue;
+        candidates.set(review.id,{...review.item,verdict:review.verdict});
+      }
+      const items = [...candidates.values()].map(item => {
+        const admission = assess(item,profile);
+        const pending = ['资料不足','规则已变更'].includes(admission);
+        return {...publicItem(item,device),admission,pending,playable:catalog.playable(admission),
+          reviewKey:pending ? smart.verdictKey(item,profile) : '',
+          choice:policy.decisions[item.id] || (admission==='家长批准' ? 'approve' : ''),
+          trusted:policy.series.includes(catalog.describe(item).seriesKey)};
+      });
+      const budget = viewing(device);
+      return sendJson(response, 200, {
+        profile, budget, levels:policy.levels, topics:catalog.topics, subscriptions:config.subscriptions,
+        timeRequest:Date.now()-timeRequests.get(device)?.at<600000?timeRequests.get(device).reason:'',
+        pairing:{required:config.pairing.required,locked:PUBLIC_MODE,ids:Object.keys(config.pairing.keys),
+          pending:[...pairingRequests].filter(([,v])=>Date.now()-v.at<180000)
+            .map(([id,v])=>({id,ip:v.ip,code:v.digest.slice(0,6)}))},
+        defaultProfile:profile.id===smart.config.profile.id,
+        items:catalog.rank(items, profile, policy, budget.dailyGoalMinutes * 60000 - budget.todayWatchMs)
+      });
+    }
+    if (route === 'POST /api/catalog') {
+      const {id, action, levels, deviceId, reviewKey} = await readBody(request);
+      const policy = config.catalog;
+      if (levels && typeof levels === 'object') {
+        policy.levels = Object.fromEntries(Object.entries(levels).filter(([,v])=>[-1,0,1].includes(v)));
+      }
+      if (id) {
+        const existing = playlist.find(entry => entry.id === id);
+        const review = smart.reviews[id];
+        const item = existing || (review?.item && review.source!=='link' && ITEM_ID_RE.test(id)
+          && {...review.item,verdict:review.verdict});
+        if (!item) throw new ApiError(404,'missing','找不到节目');
+        const {seriesKey} = catalog.describe(item);
+        const profile = smart.profileFor(deviceId);
+        const slot = JSON.stringify([profile.id,id]);
+        if (action === 'block') policy.decisions[id] = action;
+        else if (action === 'reset') {
+          if (policy.decisions[id]) delete policy.decisions[id];
+          else delete policy.approvals[slot];
+        } else if (action === 'approve') {
+          if (!parentAuth) throw new ApiError(403,'admin_required','请先配置管理员登录');
+          if (reviewKey !== smart.verdictKey(item,profile) ||
+              !['资料不足','规则已变更'].includes(assess(item,profile)) ||
+              (!existing && !['retry','unavailable'].includes(review.status))) {
+            throw new ApiError(409,'changed','规则或节目已变化，请刷新');
+          }
+          if (!existing) await smart.insertItems([item],deviceId);
+          if (review && review.status==='retry') {
+            review.status='approved';
+            review.decidedBy='admin';
+            review.decidedAt=Date.now();
+            await smart.saveReviews();
+          }
+          policy.approvals[slot]={key:reviewKey,at:Date.now(),reason:item.verdict?.reason || '家长复核'};
+        }
+        else if (action === 'trust' && seriesKey) policy.series = [...new Set([...policy.series, seriesKey])];
+        else if (action === 'untrust' && seriesKey) policy.series = policy.series.filter(k=>k!==seriesKey);
+        else throw new ApiError(400,'bad_choice','无效选择');
+      }
+      await saveConfig();
+      playlistChanged();
+      return sendJson(response, 200, {ok:true});
+    }
     if (route === 'GET /api/playlist') {
       const requested = url.searchParams.get('deviceId') || '';
-      const deviceId = /^[A-Za-z0-9_-]{8,64}$/.test(requested)
+      const deviceId = parentAuth && /^[A-Za-z0-9_-]{8,64}$/.test(requested)
         ? requested : deviceIdFrom(request);
-      const items = playlist
-        .filter(item => visibleToDevice(item, deviceId)
-          && (isMediaItem(item) || !isPlayedFor(item, deviceId)))
+      const schedule = scheduleInfo(config.schedule);
+      // The admin page keeps showing the queue; only devices are blocked.
+      const budget = viewing(deviceId);
+      const blocked = (schedule.blocked || budget.exhausted)
+        && !(ADMIN_TOKEN_HASH && isAdminAuthorized(request));
+      const parent = ADMIN_TOKEN_HASH && isAdminAuthorized(request);
+      let items = blocked ? [] : playlist
+        .filter(item => parent || canPlay(item, deviceId))
         .map(item => publicItem(item, deviceId));
+      if (!parent) {
+        items = catalog.rank(items, smart.profileFor(deviceId), config.catalog,
+          budget.dailyGoalMinutes * 60000 - budget.todayWatchMs);
+        for (const item of items) {
+          delete item.playedBy;
+          delete item.pageUrl;
+        }
+      }
       sendJson(response, 200, {
         items,
+        emptyLibrary: !playlist.length,
         defaultKeywords: config.defaultKeywords,
-        todayWatchMs: watchSummary(deviceId).todayMs,
-        dailyGoalMinutes: config.dailyGoalMinutes,
-        dailyGoalPause: config.dailyGoalPause
+        ...budget,
+        blocked,
+        blockReason: schedule.blocked ? schedule.reason : budget.exhausted ? 'daily_limit' : '',
+        schedule
       });
       return;
     }
@@ -2178,7 +2523,7 @@ const server = http.createServer(async (request, response) => {
     }
     if (route === 'GET /api/report') {
       const requested = url.searchParams.get('deviceId') || '';
-      const deviceId = /^[A-Za-z0-9_-]{8,64}$/.test(requested)
+      const deviceId = parentAuth && /^[A-Za-z0-9_-]{8,64}$/.test(requested)
         ? requested : deviceIdFrom(request);
       const summary = watchSummary(deviceId);
       sendJson(response, 200, {
@@ -2198,7 +2543,7 @@ const server = http.createServer(async (request, response) => {
       const action = String(body.action || '');
       const allowed = ['play', 'pause', 'toggle', 'next', 'previous',
         'seek', 'seekTo', 'volumeUp', 'volumeDown', 'playItem',
-        'setMode', 'setSleepTimer'];
+        'setSleepTimer'];
       if (!allowed.includes(action)) {
         throw new ApiError(400, 'invalid_command', '不支持的遥控指令');
       }
@@ -2255,14 +2600,11 @@ const server = http.createServer(async (request, response) => {
       let added = 0;
       let duplicates = 0;
       if (body.add !== false) {
-        const source = body.force === true ? reviewed.items : reviewed.allowed;
+        const source = reviewed.allowed;
         const deduped = smart
           ? smart.dedupeItems(source, deviceId)
           : { items: source, duplicates: [] };
-        const tagged = deviceId && body.shared !== true
-          ? deduped.items.map(item => ({ ...item, devices: [deviceId] }))
-          : deduped.items;
-        added = addItems(tagged);
+        added = addItems(deduped.items);
         duplicates = deduped.duplicates.length;
       }
       if (added) {
@@ -2322,28 +2664,14 @@ const server = http.createServer(async (request, response) => {
       const requested = /^[A-Za-z0-9_-]{8,64}$/.test(String(body.deviceId || ''))
         ? String(body.deviceId) : '';
       const deviceId = requested || deviceIdFrom(request);
-      if (deviceId && body.deviceId) {
-        item.devices = [deviceId];
-      }
       if (smart && smart.config.enabled) {
         const reviewed = await smartReview([item], deviceId, 'manual');
         const annotated = reviewed.items[0];
         if (annotated && annotated.verdict) item.verdict = annotated.verdict;
-        if (body.force !== true && !reviewed.allowed.length) {
+        if (!reviewed.allowed.length) {
           const reason = item.verdict && item.verdict.reason
             ? item.verdict.reason : '内容未通过智能审核';
           throw new ApiError(422, 'content_not_allowed', reason);
-        }
-        if (body.force === true && (!item.verdict || item.verdict.decision !== 'allow')) {
-          item.verdict = {
-            ...(item.verdict || {}),
-            decision: 'allow',
-            audience: 'general',
-            confidence: 1,
-            source: 'admin',
-            reason: '管理员手动放行',
-            at: Date.now()
-          };
         }
       }
       addItems([item]);
@@ -2353,34 +2681,6 @@ const server = http.createServer(async (request, response) => {
         ok: true,
         item: publicItem(item, deviceId),
         items: playlist.map(entry => publicItem(entry, deviceId))
-      });
-      return;
-    }
-    if (route === 'POST /api/playlist/assign') {
-      const body = await readBody(request);
-      const id = String(body.id || '');
-      if (!ITEM_ID_RE.test(id)) {
-        throw new ApiError(400, 'invalid_id', '视频 ID 无效');
-      }
-      const item = playlist.find(entry => entry.id === id);
-      if (!item) {
-        throw new ApiError(404, 'item_not_found', '视频不在队列中');
-      }
-      const target = String(body.deviceId || '');
-      if (target && !/^[A-Za-z0-9_-]{8,64}$/.test(target)) {
-        throw new ApiError(400, 'invalid_device', '设备标识无效');
-      }
-      if (target) {
-        item.devices = [target];
-      } else {
-        delete item.devices;
-      }
-      await savePlaylist();
-      playlistChanged();
-      const deviceId = deviceIdFrom(request);
-      sendJson(response, 200, {
-        ok: true,
-        item: publicItem(item, deviceId)
       });
       return;
     }
@@ -2433,12 +2733,21 @@ const server = http.createServer(async (request, response) => {
       const position = Number(body.position) || 0;
       const duration = Math.max(0, Number(body.duration) || 0);
       const watchMs = Math.max(0, Math.min(60000, Number(body.watchMs) || 0));
+      const eventId = String(body.eventId || '');
+      if (/^[a-f0-9-]{36}$/.test(eventId)) {
+        const entry = watch[deviceId] ||= {days:{},items:{},totalMs:0};
+        const recent = entry.recent ||= [];
+        if (recent.includes(eventId)) return sendJson(response,200,{ok:true});
+        recent.push(eventId);
+        if (recent.length>80) recent.shift();
+        watchDirty = true;
+      }
       recordProgress(deviceId, id, position);
       const mediaItem = playlist.find(entry =>
         entry.id === id && isMediaItem(entry));
       if (mediaItem && duration > 0
           && (!Number(mediaItem.duration) || Number(mediaItem.duration) <= 0)) {
-        mediaItem.duration = Math.round(duration);
+        mediaItem.duration = Math.round(duration / 1000);
         await savePlaylist();
         playlistChanged();
       }
@@ -2446,6 +2755,11 @@ const server = http.createServer(async (request, response) => {
         const item = playlist.find(entry => entry.id === id);
         recordWatch(deviceId, id, position, duration, watchMs,
           item ? item.title : '');
+        const day = watch[deviceId]?.days?.[dayKey()];
+        if (day && body.limitStop === true) {
+          day.stops = (day.stops || 0) + 1;
+          watchDirty = true;
+        }
       }
       await saveProgress();
       if (watchDirty) await saveWatch();
@@ -2467,7 +2781,10 @@ const server = http.createServer(async (request, response) => {
       const body = await readBody(request);
       const requested = /^[A-Za-z0-9_-]{8,64}$/.test(String(body.deviceId || ''))
         ? String(body.deviceId) : '';
-      const deviceId = requested || deviceIdFrom(request);
+      const deviceId = parentAuth && requested ? requested : device;
+      if (PUBLIC_MODE && !parentAuth && requested && requested !== device) {
+        throw new ApiError(403,'device_mismatch','设备标识不匹配');
+      }
       if (!deviceId) {
         throw new ApiError(400, 'device_required', '缺少设备标识');
       }
@@ -2479,21 +2796,51 @@ const server = http.createServer(async (request, response) => {
       if (!item) {
         throw new ApiError(404, 'item_not_found', '视频不在队列中');
       }
+      const eventName = String(body.event || '');
+      let growthResult = { starsAwarded: 0, seriesCompleted: false };
+      if (growth && ['complete', 'completed', 'ended'].includes(eventName)) {
+        const visible = playlist
+          .filter(entry => canPlay(entry, deviceId))
+          .map(entry => publicItem(entry, deviceId));
+        growthResult = growth.onVideoCompleted({
+          profileId: profileKey(deviceId),
+          item,
+          allVisibleItems: visible
+        });
+      }
       if (isMediaItem(item)) {
         sendJson(response, 200, {
-          ok: true, played: false, nextId: '', recommending: false
+          ok: true, played: eventName === 'completed' || eventName === 'ended',
+          nextId: '', recommending: false, ...growthResult
         });
         return;
       }
       if (!smart) {
         sendJson(response, 200, {
-          ok: true, played: false, nextId: '', recommending: false
+          ok: true, played: false, nextId: '', recommending: false, ...growthResult
         });
         return;
       }
-      const result = smart.onPlaybackEvent(
-        deviceId, item, String(body.event || ''), body);
-      sendJson(response, 200, { ok: true, ...result });
+      const result = smart.onPlaybackEvent(deviceId, item, eventName, body);
+      sendJson(response, 200, { ok: true, ...result, ...growthResult });
+      return;
+    }
+    if (route === 'GET /api/smart/age') {
+      const birthDate = cleanText(url.searchParams.get('birthDate') || '', 10);
+      const valid = Boolean(parseBirthDate(birthDate));
+      const age = valid ? ageOn(birthDate) : null;
+      const band = valid ? ageBandFor(age) : null;
+      sendJson(response, 200, {
+        ok: true,
+        valid,
+        birthDate: valid ? birthDate : '',
+        age,
+        ageMin: valid ? Math.max(0, age - 1) : null,
+        ageMax: valid ? Math.min(18, age + 1) : null,
+        ageBand: band ? band.id : '',
+        ageBandLabel: band ? band.label : '',
+        grade: valid ? gradeOn(birthDate) : ''
+      });
       return;
     }
     if (route === 'GET /api/smart/config') {
@@ -2505,11 +2852,16 @@ const server = http.createServer(async (request, response) => {
       if (!smart) throw new ApiError(503, 'smart_unavailable', '智能模块未启动');
       const body = await readBody(request);
       const config = await smart.updateConfig(body.config || body);
+      playlistChanged();
       sendJson(response, 200, { ok: true, config });
       return;
     }
     if (route === 'GET /api/smart/status') {
       if (!smart) throw new ApiError(503, 'smart_unavailable', '智能模块未启动');
+      if (PUBLIC_MODE && !parentAuth) {
+        const {enabled,autoRecommend,degraded,recommendationsToday}=smart.status();
+        return sendJson(response,200,{ok:true,enabled,autoRecommend,degraded,recommendationsToday});
+      }
       sendJson(response, 200, {
         ok: true,
         ...smart.status(),
@@ -2571,74 +2923,6 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { ok: true, result });
       return;
     }
-    if (route === 'GET /api/smart/review') {
-      if (!smart) throw new ApiError(503, 'smart_unavailable', '智能模块未启动');
-      const wanted = ['pending', 'approved', 'rejected'].includes(
-        url.searchParams.get('status')) ? url.searchParams.get('status') : 'pending';
-      const limit = Number(url.searchParams.get('limit')) || 100;
-      sendJson(response, 200, {
-        ok: true,
-        reviews: smart.listReviews(wanted, limit)
-      });
-      return;
-    }
-    if (route === 'POST /api/smart/review/batch') {
-      if (!smart) throw new ApiError(503, 'smart_unavailable', '智能模块未启动');
-      const body = await readBody(request);
-      const result = await smart.decideReviewsBatch(
-        body.ids, String(body.decision || ''), body.note, 'admin');
-      const added = await insertApprovedReviews(result.approved, body.note);
-      sendJson(response, 200, {
-        ok: true,
-        approved: result.approved.length,
-        rejected: result.rejected.length,
-        failed: result.failed,
-        added
-      });
-      return;
-    }
-    if (route === 'POST /api/smart/review/recheck') {
-      if (!smart) throw new ApiError(503, 'smart_unavailable', '智能模块未启动');
-      const body = await readBody(request);
-      const result = await smart.recheckReviews(body.ids, 'admin');
-      const added = await insertApprovedReviews(result.approved, '按当前规则重新审核通过');
-      sendJson(response, 200, {
-        ok: true,
-        approved: result.approved.length,
-        rejected: result.rejected.length,
-        pending: result.pending.length,
-        added
-      });
-      return;
-    }
-    if (route.startsWith('POST /api/smart/review/')) {
-      if (!smart) throw new ApiError(503, 'smart_unavailable', '智能模块未启动');
-      const id = decodeURIComponent(url.pathname.slice('/api/smart/review/'.length));
-      if (!/^\d{8,25}$/.test(id)) {
-        throw new ApiError(400, 'invalid_id', '视频 ID 无效');
-      }
-      const body = await readBody(request);
-      const result = await smart.decideReview(
-        id, String(body.decision || ''), body.note, 'admin');
-      if (result.item) {
-        const review = result.review;
-        await smart.insertItems([{
-          ...result.item,
-          keyword: review.item.keyword || '人工审核',
-          devices: review.deviceId ? [review.deviceId] : [],
-          verdict: {
-            ...(review.verdict || {}),
-            decision: 'allow',
-            source: 'admin',
-            confidence: 1,
-            reason: body.note || '家长审核通过',
-            at: Date.now()
-          }
-        }], review.deviceId || '', '');
-      }
-      sendJson(response, 200, { ok: true, ...result });
-      return;
-    }
     if (route === 'GET /api/smart/history') {
       if (!smart) throw new ApiError(503, 'smart_unavailable', '智能模块未启动');
       const requested = /^[A-Za-z0-9_-]{8,64}$/.test(
@@ -2684,6 +2968,93 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { ok: true, ...result });
       return;
     }
+    if (route === 'GET /api/sources/status') {
+      if (!sources) throw new ApiError(503, 'sources_unavailable', '片源模块未启动');
+      sendJson(response, 200, await sources.status());
+      return;
+    }
+    if (route === 'GET /api/sources/search') {
+      if (!sources) throw new ApiError(503, 'sources_unavailable', '片源模块未启动');
+      const provider = String(url.searchParams.get('provider') || '');
+      const query = String(url.searchParams.get('q') || '');
+      const results = await sources.search(provider, query);
+      sendJson(response, 200, { ok: true, provider, query, results });
+      return;
+    }
+    if (route === 'POST /api/sources/add') {
+      if (!sources) throw new ApiError(503, 'sources_unavailable', '片源模块未启动');
+      const body = await readBody(request);
+      const provider = String(body.provider || '');
+      const resolved = await sources.resolve(provider, body);
+      const id = mediaIdFor('link', resolved.url);
+      if (config.mediaLinks.some(link => link.id === id)) {
+        throw new ApiError(409, 'duplicate_link', '这个视频已经在媒体库里了');
+      }
+      const link = normalizeMediaLinks([{ ...resolved, enabled: true }])[0];
+      if (!link) {
+        throw new ApiError(400, 'invalid_url', '无法解析该视频地址');
+      }
+      config.mediaLinks.push(link);
+      await saveConfig();
+      if (!playlist.some(item => item.id === link.id)) {
+        playlist.push(linkMediaItem(link, 0, link.duration));
+        trimPlaylist();
+        await savePlaylist();
+        playlistChanged();
+      }
+      const deviceId = deviceIdFrom(request);
+      sendJson(response, 200, {
+        ok: true,
+        link,
+        media: mediaStatus(),
+        items: playlist.map(item => publicItem(item, deviceId))
+      });
+      return;
+    }
+    if (route === 'POST /api/sources/cookie') {
+      if (!sources) throw new ApiError(503, 'sources_unavailable', '片源模块未启动');
+      const body = await readBody(request);
+      await sources.saveCookie(String(body.provider || ''), body.cookie);
+      sendJson(response, 200, { ok: true, status: await sources.status() });
+      return;
+    }
+    if (route === 'GET /api/sources/youtube/channel') {
+      if (!sources) throw new ApiError(503, 'sources_unavailable', '片源模块未启动');
+      const handle = String(url.searchParams.get('handle') || '');
+      const data = await sources.youtubeChannel(handle);
+      sendJson(response, 200, { ok: true, ...data });
+      return;
+    }
+    if (route === 'POST /api/sources/login') {
+      const body = await readBody(request);
+      const result = await openSourceLogin(String(body.provider || ''));
+      sendJson(response, 200, result);
+      return;
+    }
+    if (route === 'POST /api/sources/login/done') {
+      if (!sources) throw new ApiError(503, 'sources_unavailable', '片源模块未启动');
+      const body = await readBody(request);
+      const provider = String(body.provider || '');
+      if (provider !== 'youtube' && provider !== 'bilibili') {
+        throw new ApiError(400, 'invalid_provider', '未知片源');
+      }
+      const cookies = await withPageLock(async () => (
+        getSourceBrowserCookies(provider)
+      ));
+      const result = await sources.saveBrowserCookies(provider, cookies);
+      sendJson(response, 200, { ...result, status: await sources.status() });
+      return;
+    }
+    if (route === 'GET /api/sources/health') {
+      if (!sources) throw new ApiError(503, 'sources_unavailable', '片源模块未启动');
+      sendJson(response, 200, await sources.health());
+      return;
+    }
+    if (route === 'POST /api/sources/pt/prepare') {
+      if (!sources) throw new ApiError(503, 'sources_unavailable', '片源模块未启动');
+      sendJson(response, 200, await sources.preparePt());
+      return;
+    }
     if (route === 'GET /api/media') {
       sendJson(response, 200, mediaStatus());
       return;
@@ -2706,6 +3077,8 @@ const server = http.createServer(async (request, response) => {
       const link = normalizeMediaLinks([{
         url,
         title: body.title,
+        duration: body.duration,
+        description: body.description,
         enabled: body.enabled !== false
       }])[0];
       if (!link) {
@@ -2719,7 +3092,6 @@ const server = http.createServer(async (request, response) => {
         await savePlaylist();
         playlistChanged();
       }
-      scheduleMediaDownload(link);
       const deviceId = deviceIdFrom(request);
       sendJson(response, 200, {
         ok: true,
@@ -2750,20 +3122,13 @@ const server = http.createServer(async (request, response) => {
         if (!item) {
           playlist.push(linkMediaItem(link, 0));
         } else {
+          if (item.title !== link.title) delete item.verdict;
           item.title = link.title;
           item.url = link.url;
           item.ext = link.ext;
           item.mimeType = MEDIA_MIME[link.ext] || 'video/mp4';
         }
-        if (body.download === true) {
-          abortMediaDownload(id);
-          await fsp.unlink(mediaLinkPath(link)).catch(() => {});
-          await fsp.unlink(`${mediaLinkPath(link)}.part`).catch(() => {});
-          mediaLinkState.delete(id);
-        }
-        scheduleMediaDownload(link);
       } else {
-        abortMediaDownload(id);
         playlist = playlist.filter(item => item.id !== id);
       }
       trimPlaylist();
@@ -2786,7 +3151,6 @@ const server = http.createServer(async (request, response) => {
         throw new ApiError(404, 'link_not_found', '媒体链接不存在');
       }
       const [link] = config.mediaLinks.splice(index, 1);
-      abortMediaDownload(id);
       const file = mediaLinkPath(link);
       await Promise.all([
         fsp.unlink(file).catch(() => {}),
@@ -2869,6 +3233,14 @@ const server = http.createServer(async (request, response) => {
       if (body.dailyGoalPause !== undefined) {
         config.dailyGoalPause = Boolean(body.dailyGoalPause);
       }
+      if (body.schedule !== undefined) {
+        const unlockedUntil = Number(body.schedule.unlockedUntil);
+        config.schedule = normalizeSchedule({
+          ...body.schedule,
+          unlockedUntil: Number.isFinite(unlockedUntil)
+            ? unlockedUntil : Number(config.schedule.unlockedUntil) || 0
+        });
+      }
       if (body.defaultKeywords !== undefined) {
         const raw = Array.isArray(body.defaultKeywords)
           ? body.defaultKeywords
@@ -2880,7 +3252,34 @@ const server = http.createServer(async (request, response) => {
       }
       trimPlaylist();
       await Promise.all([saveConfig(), savePlaylist()]);
+      playlistChanged();
       sendJson(response, 200, { ok: true, config });
+      return;
+    }
+    if (route === 'POST /api/viewing/extend') {
+      const body = await readBody(request);
+      if (timeRequests.get(body.deviceId)?.reason==='daily') timeRequests.delete(body.deviceId);
+      const child = profileKey(body.deviceId || '');
+      const date = dayKey(Date.now());
+      const prev = config.extraTime[child];
+      const minutes = Math.min(60, (prev?.date === date ? prev.minutes : 0) + 10);
+      config.extraTime[child] = { date, minutes };
+      await saveConfig();
+      playlistChanged();
+      return sendJson(response, 200, viewing(body.deviceId || ''));
+    }
+    if (route === 'POST /api/schedule/unlock') {
+      const body = await readBody(request);
+      const minutes = Math.max(5, Math.min(180, Number(body.minutes) || 30));
+      for (const [id,req] of timeRequests) if (req.reason==='schedule') timeRequests.delete(id);
+      config.schedule.unlockedUntil = Date.now() + minutes * 60000;
+      await saveConfig();
+      playlistChanged();
+      sendJson(response, 200, {
+        ok: true,
+        minutes,
+        schedule: scheduleInfo(config.schedule)
+      });
       return;
     }
     if (route === 'POST /api/auto/run') {
@@ -2902,19 +3301,45 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, await openLoginPage());
       return;
     }
+    if (route.startsWith('GET /api/cover/')) {
+      const id = url.pathname.slice('/api/cover/'.length);
+      const item = playlist.find(entry => entry.id === id && entry.mediaKind === 'local');
+      if (!item) throw new ApiError(404, 'missing', '没有封面');
+      if (PUBLIC_MODE && !parentAuth && !canPlay(item,device)) throw new ApiError(403,'not_selected','此节目未开放');
+      const frame = path.join(CACHE_DIR, id + '.jpg');
+      if (!fs.existsSync(frame)) {
+        const source = await ensureMediaFile(id);
+        const jpeg = await new Promise((resolve, reject) =>
+          execFile('ffmpeg', ['-loglevel', 'error', '-ss', String(item.duration > 60 ? 42 : 1),
+            '-i', source, '-frames:v', '1', '-vf', 'scale=720:-2', '-f', 'image2pipe',
+            '-vcodec', 'mjpeg', '-'], { encoding: 'buffer', timeout: 12000, windowsHide: true },
+          (err, buf) => err || !buf.length ? reject(err || new Error('empty frame')) : resolve(buf)));
+        await fsp.writeFile(frame, jpeg);
+      }
+      response.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private,max-age=3600' });
+      return fs.createReadStream(frame).on('error', () => response.destroy()).pipe(response);
+    }
     if (route.startsWith('GET /api/prepare/')) {
       const id = decodeURIComponent(url.pathname.slice('/api/prepare/'.length));
-      const controller = new AbortController();
-      const cancel = () => controller.abort(new Error('prepare_cancelled'));
-      response.on('close', cancel);
-      try {
-        const file = await ensureVideoCached(id, controller.signal);
-        const stat = await fsp.stat(file);
-        sendJson(response, 200, { ok: true, id, size: stat.size });
-      } finally {
-        response.off('close', cancel);
+      assertPlaybackAllowed(request, id);
+      if (url.searchParams.get('direct') === '1' && (paired || parentAuth || !PUBLIC_MODE)) {
+        const link = playbackLink(id);
+        let address = '';
+        if (link?.enabled && link.source==='bilibili' && url.searchParams.get('cache')==='1') {
+          address = await sources.biliPlayback(link.url).catch(()=>'');
+        } else if (link?.enabled && !['youtube','bilibili'].includes(link.source) && link.ext==='mp4') {
+          address = link.url;
+        } else if (/^\d{8,25}$/.test(id)) {
+          address = await directDouyinUrl(id);
+        }
+        if (address && URL.canParse(address)) {
+          const media = new URL(address);
+          if (media.protocol==='https:' && !media.username && !media.password) {
+            return sendJson(response,200,{ok:true,id,directUrl:media.href});
+          }
+        }
       }
-      return;
+      return sendJson(response, 200, { ok: true, id });
     }
     if (route.startsWith('GET /api/subtitle/')) {
       const id = decodeURIComponent(url.pathname.slice('/api/subtitle/'.length));
@@ -2930,8 +3355,19 @@ const server = http.createServer(async (request, response) => {
     }
     if (route.startsWith('GET /api/video/')) {
       const id = decodeURIComponent(url.pathname.slice('/api/video/'.length));
-      const file = await ensureVideoCached(id);
-      serveFile(request, response, file);
+      const preview = previews.get(url.searchParams.get('preview'));
+      if (preview?.id !== id || preview.until < Date.now()) {
+        if (config.pairing.required && !paired && !parentAuth) throw new ApiError(403,'pairing_required','请配对');
+        assertPlaybackAllowed(request, id);
+      }
+      activeVideos.set(id,(activeVideos.get(id)||0)+1);
+      response.once('close',()=>{
+        const count = activeVideos.get(id)-1;
+        if (count) activeVideos.set(id,count);
+        else activeVideos.delete(id);
+      });
+      if (id.startsWith('local-')) serveFile(request, response, await ensureMediaFile(id));
+      else await relayVideo(id, request, response, previewAllowed ? smart.reviews[id]?.item : null);
       return;
     }
     sendJson(response, 404, { error: 'not_found', message: '接口不存在' });
@@ -2948,15 +3384,46 @@ async function main() {
     fsp.mkdir(MEDIA_DIR, { recursive: true }),
     fsp.mkdir(MEDIA_DOWNLOAD_DIR, { recursive: true })
   ]);
+  db = new AppDatabase(DB_FILE);
+  const migration = await migrateJsonToSqlite(db, DATA_DIR, catalog.describe);
+  if (migration.migrated && migration.imported.length) {
+    console.log(`SQLite migrated legacy JSON: ${migration.imported.join(', ')}`);
+  }
   await loadConfig();
   await loadPlaylist();
+  const trust = new Map();
+  for (const item of playlist) {
+    const {series,seriesKey} = catalog.describe(item);
+    if (!seriesKey) continue;
+    const legacy = JSON.stringify([item.authorId,series]);
+    if (!trust.has(legacy)) trust.set(legacy,new Set());
+    trust.get(legacy).add(seriesKey);
+  }
+  const oldSeries = config.catalog.series;
+  config.catalog.series = oldSeries.flatMap(key => {
+    const matches = trust.get(key);
+    if (matches) return matches.size === 1 ? [...matches] : [];
+    try {
+      const parts = JSON.parse(key);
+      return Array.isArray(parts) && parts.length===4 && ['name','id'].includes(parts[2]) ? [key] : [];
+    } catch { return []; }
+  });
+  if (JSON.stringify(oldSeries)!==JSON.stringify(config.catalog.series)) await saveConfig();
   await loadProgress();
   await loadDevices();
   await loadWatch();
   smart = new SmartService({
+    canAutoApprove: (item, verdict, profile) =>
+      catalog.playable(catalog.admission({...item,verdict},profile,config.catalog)),
     dataDir: DATA_DIR,
     cacheDir: CACHE_DIR,
-    search: searchDouyin,
+    search: searchLibrary,
+    refillQueries: catalog.refillQueries,
+    blocked: id => config.catalog.decisions[id] === 'block',
+    availableForHome: (item,device) => item.duration>=120 && item.duration<=5400
+      && !['skip','hard'].includes(config.catalog.signals?.[profileKey(device)]?.[item.id]?.value)
+      && canPlay(item,device),
+    cacheBusy: id=>activeVideos.has(id),
     getPlaylist: () => playlist,
     savePlaylist,
     playlistChanged,
@@ -2965,10 +3432,57 @@ async function main() {
     saveWatch,
     getDevices: publicDevices,
     getFilters: () => config.filters,
-    getProgress: () => progress
+    getProgress: () => progress,
+    onVerdict: (itemId, verdict) => { if (db) db.saveVerdict(itemId, verdict); },
+    enrichText: item => enrichItemText(item, { db, ytDlpPath: sources?.ytDlp || 'yt-dlp' })
   });
   await smart.load();
-  server.listen(PORT, '0.0.0.0', () => {
+  growth = new GrowthService({ db, smart, catalog });
+  let migrated = false;
+  for (const item of playlist) {
+    if (item.verdict?.decision !== 'allow' || item.verdict.ruleKey) continue;
+    const profile = smart.profileFor('');
+    item.verdict.ruleKey = smart.verdictKey(item,profile);
+    item.verdict.profileId = profile.id;
+    migrated = true;
+  }
+  if (migrated) await savePlaylist();
+  sources = new SourceService({
+    dataDir: DATA_DIR,
+    mediaDir: MEDIA_DIR,
+    maxBytes: MAX_MEDIA_BYTES
+  });
+  try {
+    await sources.load();
+    const sourceStatus = await sources.status();
+    if (sourceStatus.tools.ffprobe) {
+      FFPROBE_PATH = sourceStatus.tools.ffprobe;
+      ffprobeAvailable = null;
+    }
+  } catch (error) {
+    console.warn(`Sources init failed: ${error.message}`);
+  }
+  subscriptions = new Subscriptions(config.subscriptions,sources,async(items,deviceId)=>{
+    for (const item of items) {
+      const existing = playlist.find(i=>i.id===item.id);
+      if (existing && !existing.authorId) {
+        existing.authorId=item.authorId;
+        await savePlaylist();
+        playlistChanged();
+      } else if (!existing && !smart.reviews[item.id] && config.catalog.decisions[item.id]!=='block') {
+        const verdict = smart.reviewVerdict(item,smart.profileFor(deviceId),'UP 主新投稿，等待审核');
+        smart.addReview(item,verdict,deviceId,'subscription',true);
+      }
+    }
+    smart.pruneReviews();
+    await smart.saveReviews();
+  },saveConfig);
+  setInterval(()=>{
+    for (const record of config.subscriptions) {
+      if (!record.paused && !(record.next>Date.now())) subscriptions.sync(record).catch(console.warn);
+    }
+  },60000).unref();
+  server.listen(PORT, PUBLIC_MODE ? '127.0.0.1' : '0.0.0.0', () => {
     console.log(`Family TV server listening on http://${lanAddress()}:${PORT}`);
     console.log(`Admin page: http://${lanAddress()}:${PORT}/`);
     console.log(`Chrome profile: ${PROFILE_DIR}`);
@@ -3009,6 +3523,7 @@ function shutdown() {
       chromeProcess.kill();
     } catch {}
   }
+  if (db) db.close();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref();
 }

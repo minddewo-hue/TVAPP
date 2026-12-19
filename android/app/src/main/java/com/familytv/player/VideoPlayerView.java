@@ -33,6 +33,7 @@ public final class VideoPlayerView extends SurfaceView
     private int pendingSeek = -1;
     private int resumePosition;
     private float speed = 1f;
+    private float volume = 1f;
     private int videoWidth;
     private int videoHeight;
 
@@ -156,6 +157,21 @@ public final class VideoPlayerView extends SurfaceView
         return speed;
     }
 
+    public void setVolume(float value) {
+        volume = Math.max(0f, Math.min(1f, value));
+        applyVolume();
+    }
+
+    private void applyVolume() {
+        if (player != null) {
+            try {
+                player.setVolume(volume, volume);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Set volume failed: " + error.getMessage());
+            }
+        }
+    }
+
     private void openVideo() {
         if (uri == null || !surfaceReady) {
             return;
@@ -175,9 +191,10 @@ public final class VideoPlayerView extends SurfaceView
             next.setOnErrorListener(this);
             next.setOnInfoListener(this);
             next.setScreenOnWhilePlaying(true);
+            applyVolume();
             next.prepareAsync();
         } catch (IOException | RuntimeException error) {
-            Log.e(TAG, "Could not open " + uri, error);
+            Log.e(TAG, "Could not open media: " + error.getClass().getSimpleName());
             if (errorListener != null) {
                 errorListener.onError(next, MediaPlayer.MEDIA_ERROR_UNKNOWN, 0);
             }
@@ -235,6 +252,7 @@ public final class VideoPlayerView extends SurfaceView
             seekTo(target);
         }
         applySpeed();
+        applyVolume();
         if (playWhenReady) {
             mp.start();
         }
