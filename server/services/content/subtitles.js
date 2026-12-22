@@ -2,6 +2,7 @@
 
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { safeFetch } = require('../../src/security/safe-fetch');
 
 const execFileAsync = promisify(execFile);
 
@@ -24,7 +25,11 @@ async function fetchSubtitleFromTrack(tracks) {
   const candidate = tracks[lang].find(t => t && t.url && /^(vtt|srt|json3|srv1)$/.test(String(t.ext || '').toLowerCase()))
     || tracks[lang].find(t => t && t.url);
   if (!candidate || !candidate.url) return '';
-  const response = await fetch(candidate.url, { signal: AbortSignal.timeout(6000) });
+  const response = await safeFetch(
+    candidate.url,
+    { signal: AbortSignal.timeout(6000) },
+    { allowPrivate: process.env.ALLOW_PRIVATE_MEDIA_URLS === '1' }
+  );
   if (!response.ok) return '';
   const raw = await response.text();
   if (candidate.ext === 'json3') {
@@ -45,10 +50,19 @@ async function fetchSubtitleFromTrack(tracks) {
 }
 
 /**
- * Lightweight description + subtitle excerpt extractor using yt-dlp --skip-download --dump-json.
- * Results are cached in SQLite media_items so each video is inspected at most once.
+ * Lightweight description + subtitle excerpt extractor using yt-dlp --skip-download --dump-single-json.
+ * Results are cached in SQLite subtitles_cache (and synced to media_items) so pre-playlist
+ * candidates are cached reliably without matching 0 rows.
  */
-async function enrichItemText(item, { db, ytDlpPath = 'yt-dlp', timeoutMs = 10000 } = {}) {
+async function enrichItemText(item, {
+  db,
+  ytDlpPath = 'yt-dlp',
+  cookieArgs = [],
+  env = process.env,
+  proxy = '',
+  semaphore = null,
+  timeoutMs = 10000
+} = {}) {
   if (!item || !item.id) return { description: item?.description || '', subtitleExcerpt: '', basis: 'metadata_only' };
   if (item.mediaKind === 'local') {
     return { description: item.description || '', subtitleExcerpt: item.subtitleExcerpt || '', basis: 'local_file' };
@@ -66,29 +80,53 @@ async function enrichItemText(item, { db, ytDlpPath = 'yt-dlp', timeoutMs = 1000
   if (!item.url || !/^https?:\/\//.test(item.url)) {
     return { description: item.description || '', subtitleExcerpt: '', basis: 'metadata_only' };
   }
-  try {
-    const { stdout } = await execFileAsync(ytDlpPath, [
+
+  const runProbe = async () => {
+    const args = [
+      '--ignore-config',
       '--skip-download',
       '--dump-single-json',
       '--no-warnings',
       '--no-playlist',
-      '--socket-timeout', '8',
-      item.url
-    ], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 });
+      '--socket-timeout', '8'
+    ];
+    if (Array.isArray(cookieArgs) && cookieArgs.length) {
+      args.push(...cookieArgs);
+    }
+    if (proxy) {
+      args.push('--proxy', proxy);
+    }
+    args.push(item.url);
+
+    const bin = /\.m?js$/i.test(String(ytDlpPath)) ? process.execPath : ytDlpPath;
+    const binArgs = bin === process.execPath ? [ytDlpPath, ...args] : args;
+    const { stdout } = await execFileAsync(bin, binArgs, {
+      timeout: timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+      env
+    });
     const info = JSON.parse(stdout);
     const description = String(info.description || item.description || '').replace(/\s+/g, ' ').trim().slice(0, 800);
     let subtitleExcerpt = await fetchSubtitleFromTrack(info.subtitles);
     if (!subtitleExcerpt) {
       subtitleExcerpt = await fetchSubtitleFromTrack(info.automatic_captions);
     }
-    if (db) {
-      db.updateMediaText(item.id, description, subtitleExcerpt);
+    const basis = subtitleExcerpt ? 'subtitle_checked' : (description ? 'description_checked' : 'metadata_only');
+    if (db && (description || subtitleExcerpt)) {
+      db.updateMediaText(item.id, description, subtitleExcerpt, basis);
     }
     return {
       description,
       subtitleExcerpt,
-      basis: subtitleExcerpt ? 'subtitle_checked' : (description ? 'description_checked' : 'metadata_only')
+      basis
     };
+  };
+
+  try {
+    return semaphore && typeof semaphore.run === 'function'
+      ? await semaphore.run(runProbe)
+      : await runProbe();
   } catch {
     return {
       description: item.description || '',

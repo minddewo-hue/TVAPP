@@ -1,6 +1,10 @@
 /build/
 /.idea/
 /local.properties
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
 /.desktop-profile/
 /server/cache/
 /server/data/

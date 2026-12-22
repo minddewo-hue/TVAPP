@@ -6,24 +6,25 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (-not $Sdk) { $Sdk = $env:ANDROID_SDK_ROOT }
+if (-not $Sdk -and (Test-Path -LiteralPath 'D:\android_sdk')) { $Sdk = 'D:\android_sdk' }
 if (-not $Sdk) { throw 'Set ANDROID_HOME or pass -Sdk.' }
 
 $root = Split-Path -Parent $PSScriptRoot
-$manifestPath = Join-Path $root 'android/app/src/main/AndroidManifest.xml'
+$appGradlePath = Join-Path $root 'android/app/build.gradle.kts'
 
 if ($Bump -or $VersionName) {
-    $xml = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8
+    $kts = Get-Content -LiteralPath $appGradlePath -Raw -Encoding UTF8
     if ($Bump) {
-        $xml = [regex]::Replace($xml, 'android:versionCode="(\d+)"', {
+        $kts = [regex]::Replace($kts, 'val baseVersionCode\s*=\s*(\d+)', {
             param($m)
             $next = [int]$m.Groups[1].Value + 1
-            "android:versionCode=`"$next`""
+            "val baseVersionCode = $next"
         }, 1)
     }
     if ($VersionName) {
-        $xml = [regex]::Replace($xml, 'android:versionName="[^"]+"', "android:versionName=`"$VersionName`"", 1)
+        $kts = [regex]::Replace($kts, 'val baseVersionName\s*=\s*"[^"]+"', "val baseVersionName = `"$VersionName`"", 1)
     }
-    [IO.File]::WriteAllText($manifestPath, $xml, (New-Object Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText($appGradlePath, $kts, (New-Object Text.UTF8Encoding($false)))
 }
 
 # Build TV and Phone APKs
@@ -45,7 +46,12 @@ if (Test-Path -LiteralPath $localPropsFile) {
         }
     }
 }
-$keystore = if ($env:TV_KEYSTORE) { $env:TV_KEYSTORE.Trim() } elseif ($localProps.ContainsKey('tv.keystore')) { $localProps['tv.keystore'] } else { Join-Path $env:USERPROFILE '.android/debug.keystore' }
+$keystoreCfg = if ($env:TV_KEYSTORE) { $env:TV_KEYSTORE.Trim() } elseif ($localProps.ContainsKey('tv.keystore')) { $localProps['tv.keystore'] } else { '' }
+$keystore = if ($keystoreCfg) {
+    if ([IO.Path]::IsPathRooted($keystoreCfg)) { $keystoreCfg } else { Join-Path $root $keystoreCfg }
+} else {
+    Join-Path $env:USERPROFILE '.android/debug.keystore'
+}
 $keyAlias = if ($env:TV_KEY_ALIAS) { $env:TV_KEY_ALIAS.Trim() } elseif ($localProps.ContainsKey('tv.key.alias')) { $localProps['tv.key.alias'] } else { 'androiddebugkey' }
 $storePass = if ($env:TV_STORE_PASS) { $env:TV_STORE_PASS } elseif ($localProps.ContainsKey('tv.store.pass')) { $localProps['tv.store.pass'] } else { 'android' }
 $keyPass = if ($env:TV_KEY_PASS) { $env:TV_KEY_PASS } elseif ($localProps.ContainsKey('tv.key.pass')) { $localProps['tv.key.pass'] } else { $storePass }
@@ -78,7 +84,8 @@ function Publish-Channel {
         $env:TV_KEY_ALIAS = $keyAlias
         $env:TV_STORE_PASS = $storePass
         $env:TV_KEY_PASS = $keyPass
-        & java $signer $targetApk $code $ver $keystore "$manifestOut.next" $pkg
+        & java $signer --apk $targetApk --code $code --name $ver `
+            --keystore $keystore --alias $keyAlias --package $pkg --out "$manifestOut.next"
         if ($LASTEXITCODE -ne 0) { throw "Signing manifest failed for $Channel" }
     } finally {
         $env:TV_KEY_ALIAS = $prevAlias

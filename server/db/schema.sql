@@ -1,4 +1,4 @@
--- Family TV v3 SQLite Schema (Node 24 built-in node:sqlite)
+-- Family TV v4 Unified SQLite Schema (Node 22.5+ / 24 built-in node:sqlite)
 
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
@@ -6,10 +6,17 @@ CREATE TABLE IF NOT EXISTS meta (
   updated_at INTEGER NOT NULL
 );
 
--- Backward-compatible structured state store (config, devices, progress, watch, playlist_snapshot)
+-- Backward-compatible structured state store (config, devices, progress, watch, playlist)
 CREATE TABLE IF NOT EXISTS kv_store (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- SmartService structured state (smart config, query_history, llm_usage, smart_stats, cache_index, cache_meta)
+CREATE TABLE IF NOT EXISTS smart_state (
+  key TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
 
@@ -73,25 +80,60 @@ CREATE INDEX IF NOT EXISTS idx_media_series ON media_items(series_key);
 CREATE INDEX IF NOT EXISTS idx_media_topic ON media_items(topic);
 CREATE INDEX IF NOT EXISTS idx_media_provider ON media_items(provider);
 
--- 4-dimensional health review verdicts
-CREATE TABLE IF NOT EXISTS review_verdicts (
+-- Pre-playlist & in-library extracted descriptions and subtitle excerpts
+CREATE TABLE IF NOT EXISTS subtitles_cache (
   item_id TEXT PRIMARY KEY,
+  description TEXT DEFAULT '',
+  subtitle_excerpt TEXT DEFAULT '',
+  basis TEXT DEFAULT 'metadata_only',
+  updated_at INTEGER NOT NULL
+);
+
+-- Review queue (replaces 3.5 MB reviews.json full-file rewrites)
+CREATE TABLE IF NOT EXISTS review_queue (
+  id TEXT PRIMARY KEY,
+  profile_id TEXT NOT NULL DEFAULT '',
+  device_id TEXT DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'retry',
+  source TEXT DEFAULT 'search',
+  attempts INTEGER DEFAULT 0,
+  next_attempt INTEGER DEFAULT 0,
+  decided_by TEXT DEFAULT '',
+  decided_at INTEGER DEFAULT 0,
+  item_json TEXT NOT NULL DEFAULT '{}',
+  verdict_json TEXT NOT NULL DEFAULT 'null',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_queue_status ON review_queue(status, next_attempt);
+
+-- 5-dimensional health review verdicts & verdict cache (per item + profile)
+CREATE TABLE IF NOT EXISTS review_verdicts (
+  item_id TEXT NOT NULL,
+  profile_id TEXT NOT NULL DEFAULT 'default',
+  rule_key TEXT DEFAULT '',
   decision TEXT NOT NULL,
   audience TEXT DEFAULT 'general',
   age_min INTEGER DEFAULT 0,
   age_max INTEGER DEFAULT 18,
+  tier TEXT DEFAULT '',
+  schoolish INTEGER DEFAULT 0,
   language_score INTEGER DEFAULT 0,
   safety_score INTEGER DEFAULT 0,
   pacing_score INTEGER DEFAULT 0,
   growth_score INTEGER DEFAULT 0,
+  appeal INTEGER DEFAULT 0,
   confidence REAL DEFAULT 0,
   basis TEXT DEFAULT 'metadata_only',
   reason TEXT DEFAULT '',
   reviewed_by TEXT DEFAULT 'llm',
-  reviewed_at INTEGER NOT NULL
+  verdict_json TEXT DEFAULT '{}',
+  expires_at INTEGER DEFAULT 0,
+  reviewed_at INTEGER NOT NULL,
+  PRIMARY KEY (item_id, profile_id)
 );
 
--- Granular watch sessions
+-- Granular watch sessions per day
 CREATE TABLE IF NOT EXISTS watch_sessions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   device_id TEXT NOT NULL,
@@ -107,9 +149,29 @@ CREATE TABLE IF NOT EXISTS watch_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_watch_date ON watch_sessions(profile_id, date);
 
--- Post-watch 10-second fun challenges / real-world sparks
+-- Per-device item watch history (replaces history.json)
+CREATE TABLE IF NOT EXISTS watch_history (
+  device_id TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  title TEXT DEFAULT '',
+  duration_sec INTEGER DEFAULT 0,
+  author TEXT DEFAULT '',
+  keyword TEXT DEFAULT '',
+  watched_ms INTEGER DEFAULT 0,
+  completed_at INTEGER DEFAULT 0,
+  skipped_at INTEGER DEFAULT 0,
+  disliked_at INTEGER DEFAULT 0,
+  liked_at INTEGER DEFAULT 0,
+  last_at INTEGER NOT NULL,
+  play_count INTEGER DEFAULT 1,
+  PRIMARY KEY (device_id, item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_watch_history_last ON watch_history(device_id, last_at DESC);
+
+-- Post-watch 10-second fun challenges / real-world sparks (per item + profile)
 CREATE TABLE IF NOT EXISTS challenges (
-  item_id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  profile_id TEXT NOT NULL DEFAULT 'default',
   type TEXT NOT NULL DEFAULT 'quiz',
   question TEXT NOT NULL,
   options_json TEXT NOT NULL DEFAULT '[]',
@@ -118,10 +180,11 @@ CREATE TABLE IF NOT EXISTS challenges (
   action_tip TEXT DEFAULT '',
   answered_at INTEGER DEFAULT 0,
   correct INTEGER DEFAULT 0,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (item_id, profile_id)
 );
 
--- Growth ledger: exploration stars, badges, series completions, parent reward tickets
+-- Growth ledger: exploration stars, badges, series completions, positive habit stars
 CREATE TABLE IF NOT EXISTS growth_ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   profile_id TEXT NOT NULL,

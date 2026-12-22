@@ -13,7 +13,10 @@ public final class BootReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
+        if (!BuildConfig.KIOSK_MODE) {
+            return;
+        }
+        if (intent == null || !Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
             return;
         }
         if (KioskState.isExited(context)) {
@@ -37,7 +40,6 @@ public final class BootReceiver extends BroadcastReceiver {
                 alarms.set(AlarmManager.RTC_WAKEUP, triggerAt, pending);
             }
         } catch (SecurityException error) {
-            // Exact alarms need extra permission on newer Android versions.
             alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending);
         }
     }

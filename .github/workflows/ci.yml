@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  server-tests:
+    name: Node.js 24 Server & Smoke Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run server unit & integration test suite
+        working-directory: server
+        run: npm test
+      - name: Run standalone smoke scripts
+        run: |
+          node tools/age-band-smoke.js
+          node tools/catalog-smoke.js
+          node tools/auto-approve-smoke.js
+          node tools/schedule-smoke.js
+          node tools/schedule-unlock-smoke.js
+          node tools/subscriptions-smoke.js
+          node tools/phase1-sqlite-smoke.js
+          node tools/phase2-review-smoke.js
+          node tools/phase3-growth-smoke.js
+          node tools/public-playback-smoke.js
+
+  android-build:
+    name: Android Gradle Multi-Flavor Build & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Run Android JVM unit tests
+        working-directory: android
+        run: ./gradlew testTvReleaseUnitTest --console=plain
+      - name: Assemble TV, Phone & Preview APKs
+        working-directory: android
+        run: ./gradlew assembleTvRelease assembleTvTestDebug assemblePhoneDebug assemblePreviewDebug --console=plain
+      - name: Verify SignUpdateManifest CLI
+        run: |
+          keytool -genkeypair -keystore /tmp/ci-debug.keystore -storepass android -alias androiddebugkey -keypass android -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 365
+          APK_PATH=$(find android/app/build/outputs/apk/tv/release -name "*.apk" | head -n 1)
+          TV_STORE_PASS=android TV_KEY_PASS=android java tools/SignUpdateManifest.java --apk "$APK_PATH" --code 34 --name 0.21.6 --keystore /tmp/ci-debug.keystore --alias androiddebugkey --package com.familytv.player --out /tmp/version.json
+          cat /tmp/version.json

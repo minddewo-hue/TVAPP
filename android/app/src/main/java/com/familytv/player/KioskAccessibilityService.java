@@ -9,16 +9,36 @@ import android.view.accessibility.AccessibilityEvent;
 
 public final class KioskAccessibilityService extends AccessibilityService {
     private static final long BOOT_LAUNCH_DELAY_MS = 6000;
-    private static final long RELAUNCH_DELAY_MS = 400;
+    private static final long INITIAL_RELAUNCH_DELAY_MS = 400;
+    private static final long RECHECK_INTERVAL_MS = 850;
+    private static final int MAX_RELAUNCH_RETRIES = 8;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private String activeForeignPackage;
+    private int relaunchAttempts;
+
     private final Runnable bootLaunch = this::launchPlayer;
-    private final Runnable relaunch = this::launchPlayer;
+    private final Runnable relaunchLoop = new Runnable() {
+        @Override
+        public void run() {
+            if (!BuildConfig.KIOSK_MODE || KioskState.isExited(KioskAccessibilityService.this)
+                    || PlayerActivity.isSystemFlowAllowed() || activeForeignPackage == null) {
+                activeForeignPackage = null;
+                relaunchAttempts = 0;
+                return;
+            }
+            launchPlayer();
+            relaunchAttempts++;
+            if (relaunchAttempts < MAX_RELAUNCH_RETRIES && activeForeignPackage != null) {
+                handler.postDelayed(this, RECHECK_INTERVAL_MS);
+            }
+        }
+    };
 
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
-        if (KioskState.isExited(this)) {
+        if (!BuildConfig.KIOSK_MODE || KioskState.isExited(this)) {
             return;
         }
         handler.postDelayed(bootLaunch, BOOT_LAUNCH_DELAY_MS);
@@ -26,16 +46,30 @@ public final class KioskAccessibilityService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (KioskState.isExited(this)) {
+        if (!BuildConfig.KIOSK_MODE || KioskState.isExited(this)) {
+            cancelRelaunchLoop();
             return;
         }
-        if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
+        if (event == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            return;
+        }
         CharSequence packageName = event.getPackageName();
-        if (packageName == null || getPackageName().contentEquals(packageName)) return;
-        if (isSystemOverlay(packageName.toString())) return;
-        if (PlayerActivity.isSystemFlowAllowed()) return;
-        handler.removeCallbacks(relaunch);
-        handler.postDelayed(relaunch, RELAUNCH_DELAY_MS);
+        if (packageName == null) {
+            return;
+        }
+        String pkg = packageName.toString();
+        if (getPackageName().equals(pkg)) {
+            // PlayerActivity regained foreground; stop periodic enforcement loop.
+            cancelRelaunchLoop();
+            return;
+        }
+        if (isSystemOverlay(pkg) || PlayerActivity.isSystemFlowAllowed()) {
+            return;
+        }
+        activeForeignPackage = pkg;
+        relaunchAttempts = 0;
+        handler.removeCallbacks(relaunchLoop);
+        handler.postDelayed(relaunchLoop, INITIAL_RELAUNCH_DELAY_MS);
     }
 
     @Override
@@ -44,8 +78,15 @@ public final class KioskAccessibilityService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        cancelRelaunchLoop();
         handler.removeCallbacksAndMessages(null);
         super.onDestroy();
+    }
+
+    private void cancelRelaunchLoop() {
+        activeForeignPackage = null;
+        relaunchAttempts = 0;
+        handler.removeCallbacks(relaunchLoop);
     }
 
     private boolean isSystemOverlay(String packageName) {
@@ -55,7 +96,7 @@ public final class KioskAccessibilityService extends AccessibilityService {
     }
 
     private void launchPlayer() {
-        if (KioskState.isExited(this)) {
+        if (!BuildConfig.KIOSK_MODE || KioskState.isExited(this)) {
             return;
         }
         if (PlayerActivity.isSystemFlowAllowed()) return;
@@ -68,7 +109,7 @@ public final class KioskAccessibilityService extends AccessibilityService {
             | Intent.FLAG_ACTIVITY_NO_ANIMATION);
         try {
             startActivity(launch);
-        } catch (RuntimeException error) {
+        } catch (RuntimeException ignored) {
             // The system can refuse a launch while the device is still starting.
         }
     }

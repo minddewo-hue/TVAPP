@@ -5,7 +5,6 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.util.Log;
-
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -18,7 +17,6 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.Date;
 import java.util.Locale;
 
@@ -54,7 +52,7 @@ final class CrashLogger {
 
     static String read(Context context, File report) {
         File directory = directory(context);
-        if (report == null || !report.getParentFile().equals(directory)) {
+        if (report == null || !directory.equals(report.getParentFile())) {
             return "";
         }
         try (InputStream input = new FileInputStream(report)) {
@@ -86,12 +84,7 @@ final class CrashLogger {
         if (entries == null) {
             return new File[0];
         }
-        Arrays.sort(entries, new Comparator<File>() {
-            @Override
-            public int compare(File first, File second) {
-                return Long.compare(second.lastModified(), first.lastModified());
-            }
-        });
+        Arrays.sort(entries, (first, second) -> Long.compare(second.lastModified(), first.lastModified()));
         return entries;
     }
 
@@ -104,8 +97,7 @@ final class CrashLogger {
         if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
             return;
         }
-        File report = new File(directory,
-            PREFIX + System.currentTimeMillis() + ".txt");
+        File report = new File(directory, PREFIX + System.currentTimeMillis() + ".txt");
         try (Writer writer = new OutputStreamWriter(
                 new FileOutputStream(report), StandardCharsets.UTF_8)) {
             writer.write("time=" + new SimpleDateFormat(
@@ -122,11 +114,12 @@ final class CrashLogger {
         prune(directory);
     }
 
+    @SuppressWarnings("deprecation")
     private static String appVersion(Context app) {
         try {
-            PackageInfo info = app.getPackageManager()
-                .getPackageInfo(app.getPackageName(), 0);
-            return info.versionName + " (" + info.versionCode + ")";
+            PackageInfo info = app.getPackageManager().getPackageInfo(app.getPackageName(), 0);
+            long code = Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+            return info.versionName + " (" + code + ")";
         } catch (PackageManager.NameNotFoundException error) {
             return "unknown";
         }
@@ -144,12 +137,7 @@ final class CrashLogger {
         if (entries == null) {
             return;
         }
-        Arrays.sort(entries, new Comparator<File>() {
-            @Override
-            public int compare(File first, File second) {
-                return Long.compare(second.lastModified(), first.lastModified());
-            }
-        });
+        Arrays.sort(entries, (first, second) -> Long.compare(second.lastModified(), first.lastModified()));
         for (int index = MAX_REPORTS; index < entries.length; index++) {
             entries[index].delete();
         }

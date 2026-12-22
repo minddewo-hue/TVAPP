@@ -312,6 +312,7 @@ class SourceService {
     this.ptDir = path.join(this.mediaDir, 'PT');
     this.maxBytes = Number(options.maxBytes) || 20 * 1024 ** 3;
     this.ytdlpPath = process.env.YTDLP_PATH || 'yt-dlp';
+    this.ytdlpSemaphore = options.ytdlpSemaphore || null;
     this.tools = { ytdlp: '', ffmpeg: '', ffprobe: '' };
     this.toolsAt = 0;
     this.ffmpegDir = '';
@@ -535,21 +536,26 @@ class SourceService {
       throw new SourceError(503, 'ytdlp_missing',
         '服务端没有找到 yt-dlp，请先安装：pip install -U yt-dlp');
     }
-    const { stdout } = await execFileAsync(this.ytdlpPath, [
-      '--no-warnings',
-      '--no-progress',
-      '--ignore-config',
-      ...(options.flat ? ['--flat-playlist'] : []),
-      '--dump-single-json',
-      ...args
-    ], {
-      timeout: options.timeoutMs || 60000,
-      signal: options.signal,
-      maxBuffer: 32 * 1024 * 1024,
-      windowsHide: true,
-      env: this.childEnv()
-    });
-    return JSON.parse(stdout);
+    const runYtdlp = async () => {
+      const { stdout } = await execFileAsync(this.ytdlpPath, [
+        '--no-warnings',
+        '--no-progress',
+        '--ignore-config',
+        ...(options.flat ? ['--flat-playlist'] : []),
+        '--dump-single-json',
+        ...args
+      ], {
+        timeout: options.timeoutMs || 60000,
+        signal: options.signal,
+        maxBuffer: 32 * 1024 * 1024,
+        windowsHide: true,
+        env: this.childEnv()
+      });
+      return JSON.parse(stdout);
+    };
+    return this.ytdlpSemaphore && typeof this.ytdlpSemaphore.run === 'function'
+      ? this.ytdlpSemaphore.run(runYtdlp)
+      : runYtdlp();
   }
 
   async ensureBiliCookie(force = false) {
@@ -806,19 +812,187 @@ class SourceService {
   }
 
   async biliPlayback(url) {
-    const bvid = /^https:\/\/www\.bilibili\.com\/video\/(BV[a-zA-Z0-9]{10})$/.exec(url)?.[1];
+    const match = /^https:\/\/www\.bilibili\.com\/video\/(BV[a-zA-Z0-9]{10})(?:\?p=(\d+))?/.exec(url);
+    const bvid = match?.[1];
+    const pageNum = match?.[2] ? Number(match[2]) : 1;
     if (!bvid) return '';
     const api = path => fetchJson(`https://api.bilibili.com/x/${path}`, {
       headers:{...this.biliHeaders(), Referer:url}, redirect:'error'
     }, 8000);
     const view = await api(`web-interface/view?bvid=${bvid}`);
-    const cid = view.data?.cid;
-    if (view.code !== 0 || !Number.isSafeInteger(cid)) return '';
+    if (view.code !== 0 || !view.data) return '';
+    let cid = view.data.cid;
+    if (pageNum > 1 && Array.isArray(view.data.pages)) {
+      const part = view.data.pages.find(pg => Number(pg.page) === pageNum);
+      if (part && Number.isSafeInteger(part.cid)) cid = part.cid;
+    }
+    if (!Number.isSafeInteger(cid)) return '';
     const result = await api(`player/playurl?bvid=${bvid}&cid=${cid}&qn=64&platform=html5`);
     const data = result.data;
     if (result.code !== 0 || !data?.format?.startsWith('mp4') || data.durl?.length !== 1) return '';
     const address = data.durl[0].url;
     return /^https:\/\/[\w.-]+\.bilivideo\.com\//i.test(address) ? address : '';
+  }
+
+  async expandBiliSeries(bvid, options = {}) {
+    const cleanBvid = cleanText(bvid, 40);
+    if (!/^BV[a-zA-Z0-9]{10}$/.test(cleanBvid)) return [];
+    const maxEpisodes = Math.max(2, Math.min(20, Number(options.maxEpisodes) || 8));
+    const startAfter = Math.max(0, Number(options.startAfterEpisode) || 0);
+    const view = await fetchJson(
+      `https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(cleanBvid)}`,
+      { headers: { ...this.biliHeaders(), Referer: `https://www.bilibili.com/video/${cleanBvid}` } },
+      12000
+    );
+    if (!view || view.code !== 0 || !view.data) return [];
+    const data = view.data;
+    const owner = data.owner || {};
+    const author = cleanText(owner.name, 160);
+    const authorId = String(owner.mid || '');
+    const baseCover = String(data.pic || '').replace(/^\/\//, 'https://');
+    const baseTitle = stripHtml(data.title);
+    const baseDesc = stripHtml(data.desc);
+
+    // Case 1: Bilibili ugc_season (official creator collection / series)
+    const season = data.ugc_season;
+    if (season && Array.isArray(season.sections) && season.sections.length) {
+      const section = season.sections.find(sec =>
+        Array.isArray(sec.episodes) && sec.episodes.some(ep => ep.bvid === cleanBvid)
+      ) || season.sections[0];
+      const eps = Array.isArray(section?.episodes) ? section.episodes : [];
+      if (eps.length >= 2) {
+        const seasonId = `season-${season.id || section.id || cleanBvid}`;
+        const seasonTitle = cleanText(season.title || section.title || baseTitle, 120);
+        const mapped = [];
+        for (let i = 0; i < eps.length; i += 1) {
+          const ep = eps[i];
+          const epNo = i + 1;
+          if (epNo <= startAfter) continue;
+          const epBvid = cleanText(ep?.bvid, 40);
+          if (!/^BV[a-zA-Z0-9]{10}$/.test(epBvid)) continue;
+          const dur = parseDuration(ep.arc?.duration || ep.page?.duration || 0);
+          if (dur < 90 || dur > 5400) continue;
+          const epCover = String(ep.arc?.pic || baseCover).replace(/^\/\//, 'https://');
+          const rawTitle = stripHtml(ep.title || ep.arc?.title || '');
+          const fullTitle = rawTitle.includes(seasonTitle)
+            ? rawTitle
+            : `${seasonTitle} 第${epNo}集 ${rawTitle}`.trim();
+          mapped.push({
+            provider: 'bilibili',
+            id: epBvid,
+            title: cleanText(fullTitle, 240),
+            author,
+            authorId,
+            collectionId: seasonId,
+            collectionTitle: seasonTitle,
+            episode: epNo,
+            description: stripHtml(ep.arc?.desc || baseDesc),
+            duration: dur,
+            cover: epCover,
+            pageUrl: `https://www.bilibili.com/video/${epBvid}`
+          });
+          if (mapped.length >= maxEpisodes) break;
+        }
+        if (mapped.length >= 2) return mapped;
+      }
+    }
+
+    // Case 2: Bilibili multi-part video (分P pages)
+    const pages = Array.isArray(data.pages) ? data.pages : [];
+    if (pages.length >= 2) {
+      const colId = `multip-${cleanBvid}`;
+      const mapped = [];
+      for (const pg of pages) {
+        const pageNo = Math.max(1, Number(pg.page) || 0);
+        if (pageNo <= startAfter) continue;
+        const dur = parseDuration(pg.duration || 0);
+        if (dur < 90 || dur > 5400) continue;
+        const partTitle = stripHtml(pg.part || '');
+        const fullTitle = partTitle && partTitle !== baseTitle
+          ? `${baseTitle} 第${pageNo}集 ${partTitle}`
+          : `${baseTitle} 第${pageNo}集`;
+        mapped.push({
+          provider: 'bilibili',
+          id: cleanBvid,
+          page: pageNo,
+          episode: pageNo,
+          title: cleanText(fullTitle, 240),
+          author,
+          authorId,
+          collectionId: colId,
+          collectionTitle: cleanText(baseTitle, 120),
+          description: baseDesc,
+          duration: dur,
+          cover: baseCover,
+          pageUrl: pageNo > 1
+            ? `https://www.bilibili.com/video/${cleanBvid}?p=${pageNo}`
+            : `https://www.bilibili.com/video/${cleanBvid}`
+        });
+        if (mapped.length >= maxEpisodes) break;
+      }
+      if (mapped.length >= 2) return mapped;
+    }
+
+    return [];
+  }
+
+  async expandYoutubeSeries(item, options = {}) {
+    const maxEpisodes = Math.max(2, Math.min(16, Number(options.maxEpisodes) || 8));
+    const channelId = cleanText(item?.authorId, 120);
+    const playlistId = cleanText(item?.collectionId, 120);
+    let targetUrl = '';
+    if (playlistId && /^(PL|UU|OLAK|RDCLAK)[A-Za-z0-9_-]+$/.test(playlistId)) {
+      targetUrl = `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`;
+    } else if (channelId && /^UC[A-Za-z0-9_-]{20,}$/.test(channelId)) {
+      targetUrl = `https://www.youtube.com/channel/${encodeURIComponent(channelId)}/videos`;
+    } else {
+      return [];
+    }
+    const data = await this.ytdlpJson([
+      '--playlist-end', String(Math.min(24, maxEpisodes * 2)),
+      targetUrl
+    ], { flat: true, timeoutMs: 35000 });
+    const entries = Array.isArray(data?.entries) ? data.entries : [];
+    const colId = playlistId || (channelId ? `ytch-${channelId}` : '');
+    const colTitle = cleanText(data?.title || item?.collectionTitle || item?.author || '', 120);
+    const mapped = [];
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (!entry || !entry.id || !/^[\w-]{11}$/.test(entry.id)) continue;
+      const dur = parseDuration(entry.duration);
+      if (dur < 90 || dur > 5400) continue;
+      mapped.push({
+        provider: 'youtube',
+        id: cleanText(entry.id, 120),
+        title: cleanText(entry.title, 240) || cleanText(entry.id, 120),
+        author: cleanText(entry.channel || entry.uploader || item?.author, 160),
+        authorId: cleanText(entry.channel_id || channelId, 120),
+        collectionId: colId,
+        collectionTitle: colTitle,
+        episode: playlistId ? i + 1 : 0,
+        description: cleanText(entry.description, 500),
+        duration: dur,
+        cover: this.youtubeCover(entry),
+        pageUrl: `https://www.youtube.com/watch?v=${encodeURIComponent(entry.id)}`
+      });
+      if (mapped.length >= maxEpisodes) break;
+    }
+    return mapped.length >= 2 ? mapped : [];
+  }
+
+  async expandSeries(item, options = {}) {
+    if (!item || typeof item !== 'object') return [];
+    const provider = item.provider || item.source || '';
+    if (provider === 'bilibili') {
+      const bvid = /^https:\/\/www\.bilibili\.com\/video\/(BV[a-zA-Z0-9]{10})/.exec(item.url || '')?.[1]
+        || (/^BV[a-zA-Z0-9]{10}$/.test(String(item.id || '')) ? String(item.id) : '');
+      if (!bvid) return [];
+      return this.expandBiliSeries(bvid, options);
+    }
+    if (provider === 'youtube') {
+      return this.expandYoutubeSeries(item, options);
+    }
+    return [];
   }
 
   async searchBilibiliOnce(query, tid) {

@@ -29,9 +29,9 @@ async function main() {
     assert.equal(comp.seriesCompleted, true);
     assert.equal(comp.starsAwarded, 6);
 
-    // 3. Reward ticket adds ledger entry
-    const passport = growth.recordRewardTicket({ profileId: 'kid1', label: '户外运动', minutes: 10 });
-    assert.equal(passport.totalStars, 8);
+    // 3. Positive habit reward adds +2 Explorer Stars to ledger & passport
+    const passport = growth.recordRewardTicket({ profileId: 'kid1', label: '户外运动', points: 2 });
+    assert.equal(passport.totalStars, 10);
     assert.equal(passport.completedSeries.length, 1);
 
     // 4. Daily dinner-table digest

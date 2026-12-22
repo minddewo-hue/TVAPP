@@ -2379,7 +2379,7 @@
         <div class="card-head">
           <div>
             <h2>设备与观看</h2>
-            <p>查看每台电视的在线状态、观看时长和每日目标。选择一台电视后，下方报告会切换到对应设备。</p>
+            <p>查看每台电视的在线状态、观看时长、连播/答题卡设置与可观看时段。选择一台电视后，下方报告会切换到对应设备。</p>
           </div>
           <a id="remoteLink" class="button small ghost" href="/remote">打开遥控</a>
         </div>
@@ -2390,7 +2390,7 @@
               <div class="metric">
                 <span>今日观看</span>
                 <strong id="reportToday">0 分钟</strong>
-                <small id="reportGoal">目标 30 分钟</small>
+                <small id="reportGoal">每连续观看 30 分钟自动护眼休息</small>
               </div>
               <div class="metric">
                 <span>累计观看</span>
@@ -2402,15 +2402,15 @@
             <div id="recentItems" class="recent-list"><div class="empty">还没有观看记录。</div></div>
           </div>
           <div class="goal-form">
-            <label for="goalMinutes">每日目标
-              <input id="goalMinutes" class="input" type="number" min="0" max="600" step="1" value="30">
-              分钟
+            <label class="filter-check">
+              <input id="playbackAutoPlayNext" type="checkbox" checked>
+              单集播完自动连播下一集
             </label>
             <label class="filter-check">
-              <input id="goalPause" type="checkbox">
-              达成后自动暂停
+              <input id="playbackPostWatchQuiz" type="checkbox" checked>
+              播完弹出趣味探索答题卡
             </label>
-            <button id="saveGoalBtn" class="button small" type="button">保存目标</button>
+            <button id="savePlaybackBtn" class="button small" type="button">保存播放设置</button>
             <span id="reportDeviceName" class="device-meta"></span>
           </div>
           <div class="goal-form schedule-form">
@@ -2917,9 +2917,7 @@
       const report = state.report;
       $("#reportToday").textContent = report ? formatWatch(report.todayMs) : "0 分钟";
       $("#reportTotal").textContent = report ? formatWatch(report.totalMs) : "0 分钟";
-      $("#reportGoal").textContent = report && report.goalMinutes > 0
-        ? "目标 " + report.goalMinutes + " 分钟" + (report.goalPause ? " · 自动暂停" : "")
-        : "未设置每日目标";
+      $("#reportGoal").textContent = "每连续观看 30 分钟自动护眼休息";
       const chart = $("#weekChart");
       if (!report || !report.days) {
         chart.innerHTML = "";
@@ -3196,15 +3194,17 @@
       const maxInput = $("#smartProfileAgeMax");
       const gradeInput = $("#smartProfileGrade");
       const hint = $("#smartProfileAgeHint");
+      const currentProfile = (state.smartConfig && state.smartConfig.profile) || {};
+      const autoGrade = currentProfile.autoGrade !== undefined ? Boolean(currentProfile.autoGrade) : auto;
       const autoActive = auto && Boolean(preview);
       if (autoActive) {
         minInput.value = preview.ageMin;
         maxInput.value = preview.ageMax;
-        if (birthPreview) gradeInput.value = preview.grade;
+        if (birthPreview && autoGrade) gradeInput.value = preview.grade;
       }
       minInput.disabled = autoActive;
       maxInput.disabled = autoActive;
-      gradeInput.readOnly = autoActive && Boolean(birthPreview);
+      gradeInput.readOnly = autoActive && autoGrade && Boolean(birthPreview);
       ageInput.disabled = autoActive && Boolean(birthPreview);
       if (birthDate && !birthPreview) {
         hint.textContent = "生日格式不正确";
@@ -3255,7 +3255,8 @@
         name: $("#smartProfileName").value.trim() || "未命名孩子",
         birthDate,
         autoAge,
-        autoGrade: autoAge,
+        autoGrade: currentProfile.autoGrade !== undefined ? Boolean(currentProfile.autoGrade) : autoAge,
+        guidanceStage: currentProfile.guidanceStage || "auto",
         age: autoAge && agePreview ? agePreview.age : manualAge,
         ageMin: Math.round(clampSmartNumber($("#smartProfileAgeMin").value, 0, 18, 8)),
         ageMax: Math.round(clampSmartNumber($("#smartProfileAgeMax").value, 0, 18, 9)),
@@ -3486,9 +3487,25 @@
       }
     }
 
+    const UI_BASE_PREFIX = (window.location.pathname === "/tv" || window.location.pathname.startsWith("/tv/")) ? "/tv" : "";
+
+    function safeCoverSrc(rawCover) {
+      const value = String(rawCover || "").trim();
+      if (!value) return "";
+      if (/^https?:\/\//i.test(value)) return value;
+      if (/^(?:\/tv)?\/api\/cover\/[A-Za-z0-9_-]+$/.test(value)) {
+        if (UI_BASE_PREFIX && !value.startsWith(UI_BASE_PREFIX + "/")) {
+          return UI_BASE_PREFIX + value;
+        }
+        return value;
+      }
+      return "";
+    }
+
     function coverHtml(item, className) {
-      const cover = item.cover
-        ? '<img loading="lazy" src="' + escapeHtml(item.cover) + '" alt="">'
+      const src = safeCoverSrc(item && item.cover);
+      const cover = src
+        ? '<img loading="lazy" referrerpolicy="no-referrer" src="' + escapeHtml(src) + '" alt="">'
         : '<span class="cover-fallback">▷</span>';
       return '<div class="' + className + '">' + cover +
         (item.duration ? '<span class="duration">' + formatDuration(item.duration) + "</span>" : "") +
@@ -4432,14 +4449,39 @@
       $("#filterSkipViewed").checked = Boolean(filters.skipViewed);
     }
 
+    function renderPlayback(playback) {
+      const pb = playback && typeof playback === "object" ? playback : {};
+      $("#playbackAutoPlayNext").checked = pb.autoPlayNext !== false;
+      $("#playbackPostWatchQuiz").checked = pb.postWatchQuiz !== false;
+    }
+
+    function readPlayback() {
+      return {
+        autoPlayNext: $("#playbackAutoPlayNext").checked,
+        postWatchQuiz: $("#playbackPostWatchQuiz").checked
+      };
+    }
+
+    async function savePlayback() {
+      try {
+        const data = await api("/api/config", {
+          method: "POST",
+          body: JSON.stringify({ playback: readPlayback() })
+        });
+        renderPlayback(data.config.playback || {});
+        toast("播放设置已保存", "ok");
+      } catch (error) {
+        toast("保存失败：" + error.message, "error");
+      }
+    }
+
     async function loadConfig() {
       try {
         const data = await api("/api/config");
         state.autoSearch = data.autoSearch || [];
         state.filters = data.filters || { excludeKeywords: [], minDuration: 0, maxDuration: 0, skipViewed: false };
         state.defaultKeywords = data.defaultKeywords || [];
-        $("#goalMinutes").value = Number(data.dailyGoalMinutes) || 0;
-        $("#goalPause").checked = Boolean(data.dailyGoalPause);
+        renderPlayback(data.playback || {});
         renderSchedule(data.schedule || {});
         renderAuto();
         renderFilters();
@@ -4499,25 +4541,6 @@
       }
     }
 
-    async function saveGoal() {
-      const minutes = Math.max(0, Math.min(600, Number($("#goalMinutes").value) || 0));
-      const pause = $("#goalPause").checked;
-      try {
-        const data = await api("/api/config", {
-          method: "POST",
-          body: JSON.stringify({ dailyGoalMinutes: minutes, dailyGoalPause: pause })
-        });
-        if (state.report) {
-          state.report.goalMinutes = data.config.dailyGoalMinutes;
-          state.report.goalPause = data.config.dailyGoalPause;
-        }
-        renderReport();
-        toast("每日目标已保存", "ok");
-      } catch (error) {
-        toast("保存失败：" + error.message, "error");
-      }
-    }
-
     function renderSchedule(schedule) {
       $("#scheduleEnabled").checked = Boolean(schedule.enabled);
       $("#scheduleWeekdayStart").value = schedule.weekdayStart || "17:00";
@@ -4551,9 +4574,10 @@
       try {
         const data = await api("/api/config", {
           method: "POST",
-          body: JSON.stringify({ schedule: readSchedule() })
+          body: JSON.stringify({ schedule: readSchedule(), playback: readPlayback() })
         });
         renderSchedule(data.config.schedule || {});
+        renderPlayback(data.config.playback || {});
         toast("观看时段已保存", "ok");
       } catch (error) {
         toast("保存失败：" + error.message, "error");
@@ -4663,7 +4687,7 @@
       loadMedia(), loadSmartStatus()
     ]));
     $("#clearBtn").addEventListener("click", clearPlaylist);
-    $("#saveGoalBtn").addEventListener("click", saveGoal);
+    $("#savePlaybackBtn").addEventListener("click", savePlayback);
     $("#saveScheduleBtn").addEventListener("click", saveSchedule);
     $("#scheduleUnlockBtn").addEventListener("click", unlockSchedule);
     $("#loginBtn").addEventListener("click", openLoginModal);
@@ -4858,11 +4882,31 @@
     loadDevices();
     loadSmartConfig(true);
     loadSmartStatus();
-    setInterval(loadStatus, 5000);
-    setInterval(loadPlaylist, 10000);
-    setInterval(loadMedia, 15000);
-    setInterval(loadReport, 30000);
-    setInterval(loadSmartStatus, 30000);
+    if (typeof EventSource === "function") {
+      try {
+        const es = new EventSource("/api/events");
+        es.addEventListener("playlist", () => {
+          if (!document.hidden) {
+            loadPlaylist();
+            loadStatus();
+          }
+        });
+        es.addEventListener("tv-state", () => {
+          if (!document.hidden) loadStatus();
+        });
+      } catch {}
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        loadStatus();
+        loadPlaylist();
+      }
+    });
+    setInterval(() => { if (!document.hidden) loadStatus(); }, 8000);
+    setInterval(() => { if (!document.hidden) loadPlaylist(); }, 15000);
+    setInterval(() => { if (!document.hidden) loadMedia(); }, 20000);
+    setInterval(() => { if (!document.hidden) loadReport(); }, 30000);
+    setInterval(() => { if (!document.hidden) loadSmartStatus(); }, 30000);
   </script>
 </body>
 </html>

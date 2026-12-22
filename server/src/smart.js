@@ -5,6 +5,21 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { checkHabitAndGameRules, isGameBridgeCandidate, isSchoolishContent } = require('../services/review/rules-l1');
+const { ITEM_ID_RE, SsrfError, assertSafeUrl, safePathWithin } = require('./security/safe-fetch');
+const { Semaphore } = require('./security/rate-limit');
+const { AppDatabase, normalizeDurationSec } = require('../db/sqlite');
+const { migrateJsonToSqlite } = require('../db/migrate-json');
+const {
+  normalizeTitle,
+  titleSimilarity,
+  maxTitleSimilarity,
+  similarToAny,
+  titleAnchors,
+  isDuplicateTitle,
+  statedAgeRange
+} = require('./title-dedupe');
+
+const ALLOWED_API_KEY_ENVS = new Set(['LLM_API_KEY', 'FAST_LLM_API_KEY', 'STRONG_LLM_API_KEY']);
 
 const DAY_MS = 86400000;
 const MINUTE_MS = 60000;
@@ -61,23 +76,24 @@ const CLASSIFY_SYSTEM = [
   '重要原则：不要因为内容偏娱乐、没有明显说教或知识点就拒绝！只要语言洁净、安全健康、节奏不浮躁，优质动画、侦探/冒险故事、趣味创意挑战、乐高/手工搭建、动物奇观、体育精彩集锦、魔术揭秘、创意沙盒建筑欣赏都应该 allow，并标记 tier="hook"。',
   '关于游戏相关内容：纯娱乐游戏实况/直播切片/抽卡整蛊一律 decision=reject；具有创意建造、剧情动画、红石电路、编程、物理/力学原理、古建筑复原、历史策略或逻辑推理价值的健康内容允许 allow。',
   '请为每条视频输出内容阶梯 tier："hook"(轻松好玩/兴趣钩子，零说教) | "bridge"(有趣又长见识/兴趣桥梁) | "depth"(深度科普/纪录片/系统探索)，以及 schoolish(布尔值，是否为课本同步跟读、磨耳朵打卡、背单词、应试课堂风格)。',
+  '请提取 2-3 个具体细粒度的兴趣微标签 microTopics（如["纸飞机","空气动力学"]、["恐龙化石","白垩纪"]、["乐高机械","齿轮传动"]，不要笼统写“科普”或“动画”），以及内容形式 format("animation"|"experiment"|"documentary"|"story"|"craft"|"other")。',
   '请为每条视频输出 1-5 分的五维评分 scores：{languageHealth(语言洁净无烂梗), behaviorSafety(安全无不良模仿), pacingQuality(叙事完整非浮躁鬼畜), growthValue(知识思维与成长价值), appeal(趣味吸引力与孩子主动想看的程度)}。',
   '标题或标签标注了明确年龄段（如“0-3岁”“6岁”）时，该区间必须与画像区间重叠；只面向更小孩子的内容不得 allow。',
   '不确定时输出 decision=review，不要猜测。confidence 低于阈值的内容不会自动播放。',
-  '输出格式：{"items":[{"id":"...","decision":"allow|reject|review","audience":"kids|parents|teachers|general","ageMin":0,"ageMax":18,"categories":["science"],"tier":"hook|bridge|depth","schoolish":false,"scores":{"languageHealth":5,"behaviorSafety":5,"pacingQuality":4,"growthValue":3,"appeal":5},"score":0.0,"confidence":0.0,"reason":"简短中文理由"}]}',
+  '输出格式：{"items":[{"id":"...","decision":"allow|reject|review","audience":"kids|parents|teachers|general","ageMin":0,"ageMax":18,"categories":["science"],"microTopics":["具体微主题1","具体微主题2"],"format":"animation","tier":"hook|bridge|depth","schoolish":false,"scores":{"languageHealth":5,"behaviorSafety":5,"pacingQuality":4,"growthValue":3,"appeal":5},"score":0.0,"confidence":0.0,"reason":"简短中文理由"}]}',
   '必须覆盖所有输入 id，不得遗漏。'
 ].join('\n');
 
 const QUERY_SYSTEM = [
-  '你是面向小学儿童的渐进式兴趣发现与视频搜索词生成助手，只输出一个 JSON 对象，不要 Markdown。',
-  '你会收到孩子画像、当前引导阶段(stage: icebreak破冰适应 | explore兴趣探索 | growth深度成长)、孩子最近真正爱看/看完的内容(lovedItems)、最近点开几秒就退出的劝退内容(bouncedItems)以及最近用过的搜索词。',
-  '核心策略（70% 近邻兴趣延伸 + 30% 新奇跨界试探）：',
-  '1) 若有 lovedItems，顺着孩子喜欢的题材往相邻领域自然延伸（例如：爱看恐龙动画→史前生物奇观/化石挖掘；爱看机械轮轴→乐高机械/多米诺机关/趣味工程挑战；爱看侦探动画→推理谜题/历史奇案）。',
-  '2) 严格避开 bouncedItems 体现出的劝退画风和说教形式（尤其是课文同步跟读、背单词、磨耳朵打卡、枯燥讲课）。',
-  '3) 根据 stage 调整风格：icebreak 阶段优先生成 3-10 分钟轻松好玩、强故事性/强画面的健康内容关键词（如优质动画、趣味实验、创意手工、动物奇观、乐高搭建、魔术揭秘、运动集锦）；explore 阶段平衡趣味桥梁与新领域盲盒试探；growth 阶段可适当加入 8-25 分钟深度科普、系列纪录片、编程/逻辑造物。',
-  '4) 严禁生成抽卡、整蛊、鬼畜、恐怖、纯游戏直播实况、课本同步跟读类关键词。每个关键词 4-24 个字符，不要引号、URL、联系方式。',
-  '5) 不要重复最近 7 天用过的搜索词。最多输出 5 个。',
-  '输出格式：{"queries":[{"query":"...","intent":"...","category":"...","tier":"hook|bridge|depth"}]}'
+  '你是面向儿童的纯兴趣自进化系列视频搜索词生成助手，只输出一个 JSON 对象，不要 Markdown。',
+  '你会收到孩子画像、孩子最近真正爱看/连追的系列(bingedSeries)与视频(lovedItems)、细粒度兴趣微标签权重(microTopicScores)、最近点开几秒就退出的劝退内容(bouncedItems)、历史高转化搜索词(highYieldQueries)、低转化搜索词(lowYieldQueries)以及最近用过的搜索词。',
+  '核心策略（100% 纯顺应孩子兴趣 + 系列化优先）：',
+  '1) 85% 顺应孩子近期真实兴趣：围绕 bingedSeries、lovedItems 和高分 microTopicScores，深挖同题材或自然相邻的系列内容（例如：爱看恐龙→史前巨兽纪录片系列/化石探秘合集；爱看乐高机械→多米诺机关全集/趣味工程挑战系列；爱看侦探动画→推理冒险动画全集）。',
+  '2) 15% 自然好奇心试探：最多生成 1 个高趣味、零说教的全新题材系列词，帮孩子发现新兴趣，不要带有任何功利学科或作业感。',
+  '3) 系列优先：至少 60% 的搜索词要显式带有“系列”“合集”“全集”“连载”“纪录片”等系列指向词，优先搜出能连续追看多集的成套节目，减少孤立单集短片。',
+  '4) 参考 highYieldQueries 的成功表达，严格避开 bouncedItems 的劝退画风、lowYieldQueries 的无效方向以及课文同步跟读、背单词、应试讲课、抽卡整蛊、恐怖鬼畜、纯游戏直播实况。',
+  '5) 每个关键词 4-24 个字符，不要引号、URL、联系方式，不要重复最近 7 天用过的搜索词。最多输出 5 个。',
+  '输出格式：{"queries":[{"query":"...","intent":"...","category":"...","tier":"hook|bridge|depth","seriesPreferred":true}]}'
 ].join('\n');
 
 function defaultProfile() {
@@ -307,6 +323,55 @@ function dayKey(timestamp = Date.now()) {
   ].join('-');
 }
 
+function currentBatchId(timestamp = Date.now()) {
+  const date = new Date(timestamp);
+  const slot = date.getHours() >= 13 ? 'pm' : 'am';
+  return `${dayKey(timestamp)}-${slot}`;
+}
+
+function defaultEvolutionState() {
+  return {
+    version: 1,
+    config: {
+      enabled: true,
+      scheduleHours: [4, 13],
+      maxSeriesExpandPerBatch: 3,
+      maxQueriesPerBatch: 4,
+      maxNewItemsPerBatch: 24,
+      staleBatchThreshold: 3
+    },
+    lastBatchId: '',
+    lastRunAt: 0,
+    lastSummary: null,
+    snapshots: {}
+  };
+}
+
+function normalizeEvolutionState(raw) {
+  const defaults = defaultEvolutionState();
+  if (!raw || typeof raw !== 'object') return defaults;
+  const cfg = raw.config && typeof raw.config === 'object' ? raw.config : {};
+  const hours = Array.isArray(cfg.scheduleHours)
+    ? cfg.scheduleHours.map(h => Math.round(clamp(h, 0, 23, 4))).filter((h, i, arr) => arr.indexOf(h) === i).sort((a, b) => a - b)
+    : defaults.config.scheduleHours;
+  return {
+    version: 1,
+    config: {
+      enabled: cfg.enabled === undefined ? defaults.config.enabled : Boolean(cfg.enabled),
+      scheduleHours: hours.length ? hours : defaults.config.scheduleHours,
+      maxSeriesExpandPerBatch: Math.round(clamp(cfg.maxSeriesExpandPerBatch, 1, 10, defaults.config.maxSeriesExpandPerBatch)),
+      maxQueriesPerBatch: Math.round(clamp(cfg.maxQueriesPerBatch, 1, 8, defaults.config.maxQueriesPerBatch)),
+      maxNewItemsPerBatch: Math.round(clamp(cfg.maxNewItemsPerBatch, 4, 60, defaults.config.maxNewItemsPerBatch)),
+      staleBatchThreshold: Math.round(clamp(cfg.staleBatchThreshold, 2, 10, defaults.config.staleBatchThreshold))
+    },
+    lastBatchId: cleanText(raw.lastBatchId, 32),
+    lastRunAt: Number(raw.lastRunAt) || 0,
+    lastSummary: raw.lastSummary && typeof raw.lastSummary === 'object' ? raw.lastSummary : null,
+    snapshots: raw.snapshots && typeof raw.snapshots === 'object' && !Array.isArray(raw.snapshots)
+      ? raw.snapshots : {}
+  };
+}
+
 function mergeDeep(base, patch) {
   if (Array.isArray(base) || Array.isArray(patch)) {
     return patch === undefined ? base : patch;
@@ -350,344 +415,13 @@ function parseJson(text) {
   }
 }
 
-function normalizeTitle(value) {
-  return String(value || '')
-    .toLowerCase()
-    .replace(/https?:\/\/\S+/g, ' ')
-    .replace(/[#＃@<>[\]{}()（）【】《》"“”'‘’、，。！？!?；;：:…·\-_|/\\]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function ngrams(value, size) {
-  const text = normalizeTitle(value).replace(/\s+/g, '');
-  const result = new Set();
-  if (text.length < size) {
-    if (text) result.add(text);
-    return result;
-  }
-  for (let index = 0; index <= text.length - size; index += 1) {
-    result.add(text.slice(index, index + size));
-  }
-  return result;
-}
-
-function jaccard(first, second) {
-  if (!first.size || !second.size) return 0;
-  let intersection = 0;
-  for (const value of first) {
-    if (second.has(value)) intersection += 1;
-  }
-  const union = first.size + second.size - intersection;
-  return union ? intersection / union : 0;
-}
-
-function titleSimilarity(first, second) {
-  const left = normalizeTitle(first);
-  const right = normalizeTitle(second);
-  if (!left || !right) return 0;
-  if (left === right) return 1;
-  return Math.max(
-    jaccard(ngrams(left, 2), ngrams(right, 2)),
-    jaccard(ngrams(left, 3), ngrams(right, 3))
-  );
-}
-
-function maxTitleSimilarity(title, titles) {
-  let best = 0;
-  for (const other of titles) {
-    const score = titleSimilarity(title, other);
-    if (score > best) best = score;
-  }
-  return best;
-}
-
-function similarToAny(title, titles) {
-  for (const other of titles) {
-    if (conflictingMedia(title, other)) continue;
-    if (titleSimilarity(title, other) >= 0.85) return true;
-  }
-  return false;
-}
-
-const GENERIC_TITLE_TERMS = new Set([
-  '英文儿歌', '英语儿歌', '启蒙儿歌', '儿童歌曲', '幼儿歌曲', '宝宝儿歌',
-  '幼儿儿歌', '婴儿儿歌', '亲子儿歌', '儿歌大全', '儿歌100首', '儿歌动画',
-  '儿歌版', '儿歌串烧', '磨耳朵儿歌', '英语启蒙儿歌', '英文儿歌启蒙',
-  '幼儿英语儿歌', '儿童英文歌曲', '英文歌曲', '英语歌曲', '英文歌',
-  '儿歌', '童谣', '歌谣', '歌曲', '歌',
-  '动物英文儿歌', '动物英文歌', '动物英文歌曲', '动物主题', '动物主题歌曲',
-  '动物歌曲', '动物儿歌', '动物名称', '认识动物', '英语单词', '单词',
-  '农场动物', '动物农场', '怎么能', '少了', '呢', '吧', '的',
-  '国外超火', '丛林', '手势舞', '来咯', '创作灵感', 'cartoon',
-  '版本', '第二个版本', '第一版本', '上上个视频',
-  '老师读', '叔叔', '各种动物', '大名鼎鼎', '无字也超精彩',
-  '睡前', '超适合', '用来', '给孩子', '跟宝宝', '边学英语', '边认识',
-  '精读英文绘本', '全网讲最细', '讲最细', '绘本跟读来啦',
-  '每天一个', '从容易到难', '循序渐进', '让孩子每天进步一点点',
-  '新教材', '三年级', '改版', '教材同步跟读', '同步跟读',
-  '多听多读', '英语语感培养', '日积月累', '每日', '每日晨读',
-  '词汇拓展', '歌词原创改编', '官方配套', '配套内容',
-  '动物字母歌谣', '它来了它来了', '和宝宝一起唱起来', '带孩子一起来读',
-  '今日绘本动画分享', '优化版',
-  '字母歌', '英文字母歌', '英语字母歌', 'abc字母歌', '字母儿歌',
-  '字母歌谣', '字母发音', '自然拼读', '自然拼读歌', '拼读', '拼读歌',
-  '26个字母', '26个英文字母', '英语字母', '英文字母', '字母',
-  '英语启蒙', '英文启蒙', '幼儿英语', '少儿英语', '儿童英语', '小学英语',
-  '小学生英语', '三年级英语', '三年级英语上册', '三年级上册英语',
-  '英语课堂', '课堂歌曲', '英文动画', '英语动画', '儿童动画',
-  '早教', '启蒙早教', '亲子', '亲子早教', '亲子共读', '亲子阅读',
-  '亲子英语', '亲子互动', '亲子时光', '亲子共看', '陪孩子', '宝宝爱看',
-  '小朋友都爱看', '适合宝宝', '适合亲子', '绘本', '儿童绘本', '有声绘本',
-  '绘本故事', '绘本阅读', '英语绘本', '英文绘本', '英语绘本阅读',
-  '英语绘本故事', '英文绘本故事', '睡前绘本', '原版英文绘本', '双语绘本',
-  '故事', '英语故事', '睡前故事', '儿童睡前故事', '童话故事',
-  '动画', '动画片', '儿童动画片', '幼儿动画', '启蒙动画', '启蒙动画片',
-  '早教动画', '益智动画', '治愈动画', '动画版',
-  '英语学习', '英文学习', '英语教学', '英文教学', '英语口语', '英语听力',
-  '英语阅读', '舞蹈', '儿童舞蹈', '幼儿舞蹈', '律动舞蹈', '律动', '舞蹈版',
-  '磨耳朵', '英语磨耳朵', '每日磨耳朵', '每天磨耳朵', '每日英语',
-  '每天一首', '每天五分钟', '每天一分钟', '每日更新', '每天更新',
-  '收藏', '关注', '点赞', '评论', '评论区', '分享', '聊聊', '今日分享',
-  '每日分享', '收藏起来', '一起来看', '快来', '快跟', '一起',
-  '边看边学', '边听边学', '边唱边跳', '跟唱', '跟读', '朗读', '有声',
-  '中英字幕', '字幕', '合集', '大全', '系列', '最新', '好听', '好看',
-  '经典', '热门', '最火', '超火', '火爆', '可爱', '治愈', '有趣', '趣味',
-  '快乐', '简单', '轻松', '免费', '完整', '完整版', '原版', '原创',
-  '沉浸式', '高清', '正版', '官方', '中文版', '英文版', '双语', '中英',
-  '同步', '知识点', '导入', '晨读', '每日一读', '教材', '课本', '人教版',
-  '外研版', '新版英语', '上册', '下册', '单元',
-  '儿童', '幼儿', '少儿', '小学生', '孩子', '家长', '老师', '同学',
-  '幼儿园', '小学', '初中', '高中', '大学', '成人', '零基础', '入门',
-  '进阶', '初级', '中级', '高级', '启蒙', '益智', '育儿', '英语', '英文',
-  '中文', '学习', '教学', '教育', '宝贝', '娃娃', '小朋友',
-  'english song', 'english songs', 'kids song', 'kids songs', 'children song',
-  'children songs', 'nursery rhyme', 'nursery rhymes', 'baby song', 'baby songs',
-  'for kids', 'for children', 'learn english', 'learning english',
-  'english for kids', 'english for children', 'kids video', 'children video',
-  'cartoon for kids', 'kids cartoon', 'children cartoon', 'english cartoon',
-  'good night', 'happy birthday', 'old macdonald', 'the wheels on the bus'
-]);
-
-const GENERIC_TITLE_TERMS_SORTED = [...GENERIC_TITLE_TERMS]
-  .sort((a, b) => b.length - a.length);
-
-function stripGenericTerms(value) {
-  let text = String(value || '').trim();
-  let changed = true;
-  while (changed && text) {
-    changed = false;
-    for (const term of GENERIC_TITLE_TERMS_SORTED) {
-      if (text.length < term.length) continue;
-      if (text.startsWith(term)) {
-        text = text.slice(term.length).trim();
-        changed = true;
-      }
-      if (text.length < term.length) continue;
-      if (text.endsWith(term)) {
-        text = text.slice(0, -term.length).trim();
-        changed = true;
-      }
-    }
-  }
-  return text.trim();
-}
-
-function titleHead(value) {
-  let text = String(value || '');
-  text = text.replace(/^[#＃][^\s#＃]+\s+/, '');
-  text = text.replace(/^[#＃]/, '');
-  text = text.replace(/[#＃][^\s#＃]*/g, ' ');
-  return text;
-}
-
-function titleSignature(value) {
-  return normalizeTitle(titleHead(value)).replace(/\s+/g, ' ').trim();
-}
-
-const SONG_MEDIA_PATTERN = /(儿歌|童谣|歌谣|歌曲|英文歌|英语歌|跟唱|唱起来|律动|手势舞|音乐|歌词)/;
-const BOOK_MEDIA_PATTERN = /(绘本|有声书|故事书|朗读|跟读|精读|阅读|睡前故事)/;
-
-function mediaKind(value) {
-  const text = String(value || '');
-  const song = SONG_MEDIA_PATTERN.test(text);
-  const book = BOOK_MEDIA_PATTERN.test(text);
-  if (song && !book) return 'song';
-  if (book && !song) return 'book';
-  return '';
-}
-
-function conflictingMedia(first, second) {
-  const left = mediaKind(first);
-  const right = mediaKind(second);
-  return Boolean(left && right && left !== right);
-}
-
-function cjkAnchors(value) {
-  const source = String(value || '');
-  let head = titleHead(source);
-  const leadingTag = source.match(/^[#＃]([^#＃\s]{2,})/);
-  if (leadingTag && stripGenericTerms(leadingTag[1]).length >= 2) {
-    head = `${leadingTag[1]} ${head}`;
-  }
-  const compact = head
-    .replace(/([\u4e00-\u9fff])[，。！？；：、…·\-_|/\\+～]+\s*(?=[\u4e00-\u9fff])/g, '$1')
-    .replace(/\s+/g, ' ');
-  const runs = compact.match(/[\u4e00-\u9fff0-9]+/g) || [];
-  const anchors = [];
-  for (const run of runs) {
-    if (/^第?\d+[集期]?$/.test(run)
-      || /^\d+(?:到|至|-)\d+岁$/.test(run)
-      || /^\d+岁$/.test(run)) continue;
-    const core = stripGenericTerms(run);
-    if (core.length >= 4 && /[\u4e00-\u9fff]/.test(core)) {
-      anchors.push(core);
-      break;
-    }
-  }
-  return anchors;
-}
-
-function latinAnchors(value) {
-  const signature = titleSignature(value);
-  const phrases = signature.match(/[a-z][a-z']*(?: [a-z][a-z']*)+/g) || [];
-  const anchors = [];
-  for (let phrase of phrases) {
-    let changed = true;
-    while (changed) {
-      changed = false;
-      const next = phrase.replace(
-        /^(?:the|a|an|on|in|at|for|with|to|of|and)\s+/, '');
-      if (next !== phrase) {
-        phrase = next;
-        changed = true;
-      }
-    }
-    if (phrase.split(' ').length < 2 || phrase.length < 8) continue;
-    if (GENERIC_TITLE_TERMS.has(phrase)) continue;
-    if (/english song|kids song|children song|baby song|nursery rhyme/
-      .test(phrase)) continue;
-    anchors.push(phrase);
-  }
-  return anchors;
-}
-
-function quotedAnchors(value) {
-  const source = String(value || '');
-  const anchors = [];
-  const pattern = /[《【]([^》】]{2,80})[》】]/g;
-  let match = pattern.exec(source);
-  while (match) {
-    const core = stripGenericTerms(normalizeTitle(match[1]));
-    const words = core.split(' ').filter(Boolean);
-    const latinOnly = /^[a-z0-9' ]+$/.test(core);
-    if (core.length >= 4 && !GENERIC_TITLE_TERMS.has(core)
-      && (!latinOnly || (words.length >= 2 && core.length >= 8))) {
-      anchors.push(core);
-    }
-    match = pattern.exec(source);
-  }
-  return anchors;
-}
-
-function titleAnchors(value) {
-  const anchors = new Set();
-  for (const anchor of quotedAnchors(value)) anchors.add(anchor);
-  for (const anchor of latinAnchors(value)) anchors.add(anchor);
-  for (const anchor of cjkAnchors(value)) anchors.add(anchor);
-  return [...anchors];
-}
-
-function isLatinAnchor(value) {
-  return /^[a-z0-9' ]+$/.test(String(value || ''));
-}
-
-function anchorTokens(value) {
-  return String(value || '').toLowerCase().split(/\s+/).filter(Boolean);
-}
-
-function anchorsMatch(first, second) {
-  const left = String(first || '').trim();
-  const right = String(second || '').trim();
-  if (!left || !right) return false;
-  if (isLatinAnchor(left) && isLatinAnchor(right)) {
-    const a = anchorTokens(left);
-    const b = anchorTokens(right);
-    if (a.join(' ') === b.join(' ')) return true;
-    const shorter = a.length <= b.length ? a : b;
-    const longer = a.length <= b.length ? b : a;
-    if (!shorter.length) return false;
-    for (let index = 0; index + shorter.length <= longer.length; index += 1) {
-      if (!shorter.every((token, offset) =>
-        token === longer[index + offset])) {
-        continue;
-      }
-      const leadingExtra = index;
-      const trailing = longer.slice(index + shorter.length);
-      return leadingExtra === 0
-        && trailing.length <= 2
-        && trailing.every(token => token.length <= 2);
-    }
-    return false;
-  }
-  const ca = left.replace(/\s+/g, '');
-  const cb = right.replace(/\s+/g, '');
-  return ca === cb || ca.includes(cb) || cb.includes(ca);
-}
-
-function isDuplicateTitle(first, second) {
-  if (conflictingMedia(first, second)) return false;
-  const left = titleAnchors(first);
-  const right = titleAnchors(second);
-  if (!left.length && !right.length) {
-    const a = titleSignature(first);
-    const b = titleSignature(second);
-    return Boolean(a) && a === b;
-  }
-  for (const a of left) {
-    for (const b of right) {
-      if (anchorsMatch(a, b)) return true;
-    }
-  }
-  return false;
-}
-
-// Extracts explicit age bands such as "0-3岁", "0到3岁" or "6岁" from a
-// title/tag string. Returns null when no numeric age is stated.
-function statedAgeRange(text) {
-  const value = String(text || '');
-  let min = null;
-  let max = null;
-  const range = /(\d{1,2})\s*(?:-|—|~|～|到|至)\s*(\d{1,2})\s*岁/g;
-  let match = range.exec(value);
-  while (match) {
-    const low = Number(match[1]);
-    const high = Number(match[2]);
-    if (low <= 18 && high <= 18) {
-      min = min === null ? Math.min(low, high) : Math.min(min, low, high);
-      max = max === null ? Math.max(low, high) : Math.max(max, low, high);
-    }
-    match = range.exec(value);
-  }
-  const single = /(\d{1,2})\s*岁/g;
-  match = single.exec(value);
-  while (match) {
-    const age = Number(match[1]);
-    if (age <= 18) {
-      min = min === null ? age : Math.min(min, age);
-      max = max === null ? age : Math.max(max, age);
-    }
-    match = single.exec(value);
-  }
-  return max === null ? null : { min, max };
-}
-
 function sanitizeItem(item) {
+  const rawId = String(item && item.id || '').trim();
   return {
-    id: String(item && item.id || ''),
+    id: ITEM_ID_RE.test(rawId) ? rawId : '',
     title: cleanText(item && item.title, 240),
     cover: cleanText(item && item.cover, 500),
-    duration: Math.max(0, Math.round(Number(item && item.duration) || 0)),
+    duration: normalizeDurationSec(item && item.duration),
     keyword: cleanText(item && item.keyword, 120),
     author: cleanText(item && item.author, 80),
     authorId: cleanText(item && item.authorId, 120),
@@ -720,6 +454,9 @@ function publicVerdict(verdict) {
     ageMin: Number(verdict.ageMin) || 0,
     ageMax: Number(verdict.ageMax) || 18,
     categories: asStringArray(verdict.categories, 5, 30),
+    microTopics: asStringArray(verdict.microTopics, 4, 24),
+    format: ['animation', 'experiment', 'documentary', 'story', 'craft', 'other']
+      .includes(verdict.format) ? verdict.format : '',
     tier: ['hook', 'bridge', 'depth'].includes(verdict.tier) ? verdict.tier : '',
     schoolish: Boolean(verdict.schoolish),
     scores: verdict.scores || null,
@@ -924,34 +661,13 @@ function normalizeConfig(raw) {
   return config;
 }
 
-class Semaphore {
-  constructor(limit) {
-    this.limit = limit;
-    this.active = 0;
-    this.queue = [];
-  }
-
-  async acquire() {
-    if (this.active < this.limit) {
-      this.active += 1;
-      return;
-    }
-    await new Promise(resolve => this.queue.push(resolve));
-    this.active += 1;
-  }
-
-  release() {
-    this.active = Math.max(0, this.active - 1);
-    const next = this.queue.shift();
-    if (next) next();
-  }
-}
-
 class SmartService {
   constructor(env) {
     this.env = env || {};
     this.dataDir = this.env.dataDir || path.join(process.cwd(), 'data');
     this.cacheDir = this.env.cacheDir || path.join(process.cwd(), 'cache');
+    this.db = this.env.db || null;
+    this.ownsDb = false;
     this.config = defaultConfig();
     this.reviews = {};
     this.verdictCache = new Map();
@@ -977,7 +693,14 @@ class SmartService {
     this.midway = new Set();
     this.completed = new Set();
     this.recommendRunning = false;
+    this.evolutionRunning = false;
     this.refillAfter = 0;
+    this.impressions = { version: 1, profiles: {} };
+    this.impressionsDirty = false;
+    this.queryStats = { version: 1, entries: {} };
+    this.queryStatsDirty = false;
+    this.evolution = defaultEvolutionState();
+    this.evolutionDirty = false;
     this.llmState = { fast: emptyLlmState(), strong: emptyLlmState() };
     this.semaphores = { fast: new Semaphore(2), strong: new Semaphore(1) };
     this.auditBytes = 0;
@@ -1025,29 +748,41 @@ class SmartService {
       fsp.mkdir(this.dataDir, { recursive: true }),
       fsp.mkdir(this.cacheDir, { recursive: true })
     ]);
-    const rawConfig = await this.readJson('smart.json', {});
+    if (!this.db) {
+      this.db = new AppDatabase(path.join(this.dataDir, 'family-tv.db'));
+      this.ownsDb = true;
+      await migrateJsonToSqlite(this.db, this.dataDir, this.env.describeItem);
+    }
+    const rawConfig = this.db.getSmartState('config', null) ?? await this.readJson('smart.json', {});
     this.config = normalizeConfig(rawConfig);
     await this.saveConfig();
-    this.reviews = await this.readJson('reviews.json', {});
+    this.reviews = this.db.loadReviews();
     if (!this.reviews || typeof this.reviews !== 'object' || Array.isArray(this.reviews)) {
       this.reviews = {};
     }
     this.pruneReviews();
     await this.saveReviews();
-    this.historyStore = this.normalizeHistory(await this.readJson('history.json', null));
+    this.historyStore = this.normalizeHistory(this.db.loadWatchHistory());
     if (this.pruneHistory()) await this.saveHistory();
-    this.usage = this.normalizeUsage(await this.readJson('llm-usage.json', null));
-    this.stats = this.normalizeStats(await this.readJson('smart-stats.json', null));
-    const queries = await this.readJson('query-history.json', []);
+    this.usage = this.normalizeUsage(this.db.getSmartState('llm_usage', null));
+    this.stats = this.normalizeStats(this.db.getSmartState('smart_stats', null));
+    const queries = this.db.getSmartState('query_history', []);
     this.queryHistory = Array.isArray(queries)
       ? queries.filter(entry => entry && cleanText(entry.query, 60))
       : [];
     this.pruneQueries();
-    const cacheMeta = await this.readJson('cache-meta.json', null);
+    const cacheMeta = this.db.getSmartState('cache_meta', null);
     this.cacheMeta = {
       lastCleanupAt: Number(cacheMeta && cacheMeta.lastCleanupAt) || 0,
       lastCleanupDeleted: Number(cacheMeta && cacheMeta.lastCleanupDeleted) || 0
     };
+    const savedImpressions = this.db.getSmartState('impressions', null);
+    this.impressions = savedImpressions && typeof savedImpressions === 'object' && savedImpressions.profiles
+      ? savedImpressions : { version: 1, profiles: {} };
+    const savedQueryStats = this.db.getSmartState('query_stats', null);
+    this.queryStats = savedQueryStats && typeof savedQueryStats === 'object' && savedQueryStats.entries
+      ? savedQueryStats : { version: 1, entries: {} };
+    this.evolution = normalizeEvolutionState(this.db.getSmartState('evolution', null));
     await this.loadCacheIndex();
     this.verdictCache = await this.loadVerdictCache();
 
@@ -1058,16 +793,19 @@ class SmartService {
       this.maintainCache().catch(error => this.audit('cache.maintenance_failed',
         { error: error.message }));
     }, 10 * MINUTE_MS).unref());
-    const retry = () => this.retryReviews().catch(error => this.audit('review.retry_failed', {error:error.message}));
+    const retry = () => this.retryReviews().catch(error => this.audit('review.retry_failed', { error: error.message }));
     this.timers.push(setInterval(retry, 15000).unref());
     const refill = () => this.lowWatermarkCheck().catch(error =>
       this.audit('recommend.low_watermark_failed', { error: error.message }));
     this.timers.push(setTimeout(refill, 5000).unref());
     this.timers.push(setInterval(refill, 30000).unref());
-    setTimeout(() => {
+    this.timers.push(setTimeout(() => {
       this.cleanupCache().catch(error => this.audit('cache.cleanup_failed',
         { error: error.message }));
-    }, 15000).unref();
+    }, 15000).unref());
+    const evolve = () => this.maybeRunScheduledBatch().catch(error =>
+      this.audit('evolution.scheduled_failed', { error: error.message }));
+    this.timers.push(setInterval(evolve, 5 * MINUTE_MS).unref());
     this.audit('smart.loaded', { profile: this.config.profile.id, mode: this.config.mode });
   }
 
@@ -1100,34 +838,89 @@ class SmartService {
   }
 
   async saveConfig() {
+    if (this.db) {
+      this.db.setSmartState('config', this.config);
+      return;
+    }
     await this.writeJson('smart.json', this.config);
   }
 
   async saveReviews() {
+    if (this.db) {
+      this.db.syncReviews(this.reviews);
+      return;
+    }
     await this.writeJson('reviews.json', this.reviews);
   }
 
   async saveQueries() {
+    if (this.db) {
+      this.db.setSmartState('query_history', this.queryHistory);
+      return;
+    }
     await this.writeJson('query-history.json', this.queryHistory);
   }
 
   async flush() {
     if (this.usageDirty) {
       this.usageDirty = false;
-      await this.writeJson('llm-usage.json', this.usage);
+      if (this.db) this.db.setSmartState('llm_usage', this.usage);
+      else await this.writeJson('llm-usage.json', this.usage);
     }
     if (this.statsDirty) {
       this.statsDirty = false;
-      await this.writeJson('smart-stats.json', this.stats);
+      if (this.db) this.db.setSmartState('smart_stats', this.stats);
+      else await this.writeJson('smart-stats.json', this.stats);
     }
     if (this.cacheDirty) {
       this.cacheDirty = false;
-      await this.writeJson('cache-index.json', this.cacheIndex);
-      await this.writeJson('cache-meta.json', this.cacheMeta);
+      if (this.db) {
+        this.db.setSmartState('cache_index', this.cacheIndex);
+        this.db.setSmartState('cache_meta', this.cacheMeta);
+      } else {
+        await this.writeJson('cache-index.json', this.cacheIndex);
+        await this.writeJson('cache-meta.json', this.cacheMeta);
+      }
     }
     if (this.historyDirty) {
       this.historyDirty = false;
-      await this.writeJson('history.json', this.historyStore);
+      if (this.db) this.db.syncWatchHistory(this.historyStore);
+      else await this.writeJson('history.json', this.historyStore);
+    }
+    if (this.impressionsDirty) {
+      this.impressionsDirty = false;
+      if (this.db) this.db.setSmartState('impressions', this.impressions);
+      else await this.writeJson('impressions.json', this.impressions);
+    }
+    if (this.queryStatsDirty) {
+      this.queryStatsDirty = false;
+      if (this.db) this.db.setSmartState('query_stats', this.queryStats);
+      else await this.writeJson('query-stats.json', this.queryStats);
+    }
+    if (this.evolutionDirty) {
+      this.evolutionDirty = false;
+      if (this.db) this.db.setSmartState('evolution', this.evolution);
+      else await this.writeJson('evolution.json', this.evolution);
+    }
+  }
+
+  async close() {
+    for (const handle of this.timers.splice(0)) {
+      clearInterval(handle);
+      clearTimeout(handle);
+    }
+    if (this.usageSaveTimer) {
+      clearTimeout(this.usageSaveTimer);
+      this.usageSaveTimer = null;
+    }
+    if (this.verdictSaveTimer) {
+      clearTimeout(this.verdictSaveTimer);
+      this.verdictSaveTimer = null;
+    }
+    await this.flush().catch(() => {});
+    if (this.auditQueue) await this.auditQueue.catch(() => {});
+    if (this.ownsDb && this.db) {
+      this.db.close();
     }
   }
 
@@ -1159,6 +952,17 @@ class SmartService {
   async updateConfig(patch) {
     const incoming = patch && typeof patch === 'object' ? patch : {};
     const merged = mergeDeep(this.config, incoming);
+    if (incoming.profile && typeof incoming.profile === 'object') {
+      const pid = cleanText(merged.profile?.id, 60) || this.config.profile.id;
+      if (!incoming.profiles || !incoming.profiles[pid]) {
+        merged.profiles = { ...(merged.profiles || {}), [pid]: merged.profile };
+      }
+    } else if (incoming.profiles && typeof incoming.profiles === 'object') {
+      const defaultId = this.config.profile.id;
+      if (incoming.profiles[defaultId]) {
+        merged.profile = mergeDeep(merged.profile, incoming.profiles[defaultId]);
+      }
+    }
     for (const level of ['fast', 'strong']) {
       const nextKey = merged.llm.levels[level].apiKey;
       if (!nextKey || nextKey.includes('****') || nextKey === '******') {
@@ -1199,7 +1003,9 @@ class SmartService {
     const text = String(value || '').trim();
     if (!text) return '';
     if (text.startsWith('env:')) {
-      return String(process.env[text.slice(4)] || '').trim();
+      const envName = text.slice(4).trim();
+      if (!ALLOWED_API_KEY_ENVS.has(envName)) return '';
+      return String(process.env[envName] || '').trim();
     }
     return text;
   }
@@ -1311,6 +1117,15 @@ class SmartService {
   async requestChat(level, cfg, apiKey, messages, options) {
     const base = cfg.baseUrl.replace(/\/+$/, '');
     const url = `${base}/chat/completions`;
+    try {
+      await assertSafeUrl(url, { allowPrivate: process.env.ALLOW_LOCAL_LLM === '1' });
+    } catch (error) {
+      throw new SmartError(
+        error instanceof SsrfError ? 403 : 502,
+        'ssrf_blocked',
+        error.message || '模型接口地址受安全策略限制'
+      );
+    }
     const attempts = options.attempts || 2;
     let lastError = null;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
@@ -1320,6 +1135,7 @@ class SmartService {
       try {
         const response = await fetch(url, {
           method: 'POST',
+          redirect: 'error',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${apiKey}`
@@ -1341,7 +1157,7 @@ class SmartService {
           const error = new SmartError(
             response.status === 401 || response.status === 403 ? 500 : 502,
             'llm_http_error',
-            `模型返回 HTTP ${response.status}${text ? `: ${cleanText(text, 160)}` : ''}`
+            `模型返回 HTTP ${response.status}`
           );
           error.retryable = response.status === 429 || response.status >= 500;
           throw error;
@@ -1637,14 +1453,21 @@ class SmartService {
       }
     }
     if (decision === 'review') score = Math.min(score, 0.69);
+    const microTopics = asStringArray(raw.microTopics, 4, 24);
+    const format = ['animation', 'experiment', 'documentary', 'story', 'craft', 'other']
+      .includes(raw.format) ? raw.format : '';
     const verdict = {
       id: item.id,
+      profileId: profile.id,
+      ruleKey: this.verdictKey(item, profile),
       decision,
       modelDecision,
       audience,
       ageMin,
       ageMax,
       categories,
+      microTopics,
+      format,
       tier,
       schoolish,
       scores,
@@ -1938,15 +1761,17 @@ class SmartService {
   }
 
   addReview(item, verdict, deviceId, source, deferSave = false) {
-    if (!item || !item.id) return null;
+    if (!item || !item.id || !ITEM_ID_RE.test(String(item.id))) return null;
     const existing = this.reviews[item.id];
     if (existing && existing.item?.title === item.title) {
       existing.verdict = publicVerdict(verdict);
       existing.updatedAt = Date.now();
+      if (!deferSave) this.saveReviews().catch(() => {});
       return existing;
     }
     const review = {
       id: item.id,
+      profileId: verdict?.profileId || this.profileFor(deviceId)?.id || '',
       status: 'retry',
       item: this.reviewItem(item),
       verdict: publicVerdict(verdict),
@@ -1969,6 +1794,10 @@ class SmartService {
   }
 
   async loadVerdictCache() {
+    if (this.db) {
+      this.verdictCache = this.db.loadCachedVerdicts(Date.now(), VERDICT_CACHE_MAX);
+      return this.verdictCache;
+    }
     const saved = await this.readJson('verdict-cache.json', null);
     this.verdictCache = new Map();
     const now = Date.now();
@@ -1991,9 +1820,10 @@ class SmartService {
     const hours = verdict.decision === 'review'
       ? Math.min(24, this.config.llm.verdictCacheTtlHours)
       : this.config.llm.verdictCacheTtlHours;
+    const expires = Date.now() + hours * 60 * MINUTE_MS;
     this.verdictCache.set(key, {
       verdict: { ...verdict },
-      expires: Date.now() + hours * 60 * MINUTE_MS
+      expires
     });
     while (this.verdictCache.size > VERDICT_CACHE_MAX) {
       let oldestKey = '';
@@ -2006,6 +1836,10 @@ class SmartService {
       }
       if (!oldestKey) break;
       this.verdictCache.delete(oldestKey);
+    }
+    if (this.db) {
+      this.db.saveCachedVerdict(key, verdict, expires, verdict.profileId || 'default');
+      return;
     }
     this.scheduleVerdictSave();
   }
@@ -2020,6 +1854,7 @@ class SmartService {
   }
 
   async saveVerdictCache() {
+    if (this.db) return;
     const now = Date.now();
     const entries = {};
     for (const [key, entry] of this.verdictCache) {
@@ -2078,7 +1913,12 @@ class SmartService {
       return { mp4, parts };
     }
     for (const name of names) {
-      const file = path.join(this.cacheDir, name);
+      let file;
+      try {
+        file = safePathWithin(this.cacheDir, name);
+      } catch {
+        continue;
+      }
       try {
         const match = name.match(/^(\d{8,25}|link-[a-f0-9]{16})\.(?:(?:f[\w-]+|temp)\.)?(?:mp4|webm|m4a|mkv)(?:\.part(?:-Frag\d+)?|\.ytdl)?$/);
         if (!match) continue;
@@ -2107,7 +1947,9 @@ class SmartService {
   }
 
   async loadCacheIndex() {
-    const saved = await this.readJson('cache-index.json', null);
+    const saved = this.db
+      ? this.db.getSmartState('cache_index', null)
+      : await this.readJson('cache-index.json', null);
     this.cacheIndex = saved && saved.version === 1
       && saved.entries && typeof saved.entries === 'object'
       ? saved : { version: 1, entries: {} };
@@ -2134,7 +1976,8 @@ class SmartService {
       changed = true;
     }
     if (changed) {
-      await this.writeJson('cache-index.json', this.cacheIndex);
+      if (this.db) this.db.setSmartState('cache_index', this.cacheIndex);
+      else await this.writeJson('cache-index.json', this.cacheIndex);
     }
   }
 
@@ -2191,8 +2034,13 @@ class SmartService {
   }
 
   async saveCacheIndex() {
-    await this.writeJson('cache-index.json', this.cacheIndex);
-    await this.writeJson('cache-meta.json', this.cacheMeta);
+    if (this.db) {
+      this.db.setSmartState('cache_index', this.cacheIndex);
+      this.db.setSmartState('cache_meta', this.cacheMeta);
+    } else {
+      await this.writeJson('cache-index.json', this.cacheIndex);
+      await this.writeJson('cache-meta.json', this.cacheMeta);
+    }
     this.cacheDirty = false;
   }
 
@@ -2352,7 +2200,7 @@ class SmartService {
         deviceHistory[itemId] = {
           id: itemId,
           title: cleanText(value.title, 240),
-          duration: Math.max(0, Math.round(Number(value.duration) || 0)),
+          duration: normalizeDurationSec(value.duration),
           author: cleanText(value.author, 80),
           keyword: cleanText(value.keyword, 120),
           watchedMs: Math.max(0, Number(value.watchedMs) || 0),
@@ -2402,7 +2250,12 @@ class SmartService {
     const saved = deviceId && this.historyStore.devices[deviceId];
     if (saved && typeof saved === 'object') {
       for (const [id, entry] of Object.entries(saved)) {
-        if (entry && entry.id) merged[id] = { ...entry };
+        if (entry && entry.id) {
+          merged[id] = {
+            ...entry,
+            duration: normalizeDurationSec(entry.duration)
+          };
+        }
       }
     }
     const watch = typeof this.env.getWatch === 'function'
@@ -2414,6 +2267,7 @@ class SmartService {
         const existing = merged[id];
         const watchedMs = Number(value.ms) || 0;
         const lastAt = Number(value.lastAt) || 0;
+        const watchDurSec = normalizeDurationSec(value.duration);
         if (existing) {
           existing.watchedMs = Math.max(Number(existing.watchedMs) || 0, watchedMs);
           existing.lastAt = Math.max(Number(existing.lastAt) || 0, lastAt);
@@ -2423,14 +2277,14 @@ class SmartService {
           if (!existing.title && value.title) {
             existing.title = cleanText(value.title, 240);
           }
-          if (!existing.duration && value.duration) {
-            existing.duration = Math.round(Number(value.duration) || 0);
+          if (!existing.duration && watchDurSec) {
+            existing.duration = watchDurSec;
           }
         } else {
           merged[id] = {
             id,
             title: cleanText(value.title, 240),
-            duration: Math.round(Number(value.duration) || 0),
+            duration: watchDurSec,
             author: '',
             keyword: '',
             watchedMs,
@@ -2485,24 +2339,157 @@ class SmartService {
     return merged;
   }
 
+  recordImpressions(deviceId, itemIds, batchId = '') {
+    const profile = this.profileFor(deviceId);
+    const profileId = profile.id;
+    const slot = cleanText(batchId, 32) || currentBatchId();
+    const bucket = this.impressions.profiles[profileId] ||= {};
+    const now = Date.now();
+    let recorded = 0;
+    const ids = Array.isArray(itemIds) ? itemIds.slice(0, 40) : [];
+    for (const rawId of ids) {
+      const id = String(rawId || '');
+      if (!ITEM_ID_RE.test(id)) continue;
+      const entry = bucket[id] || { count: 0, batches: [], lastAt: 0, clickedAt: 0 };
+      if (!Array.isArray(entry.batches)) entry.batches = [];
+      if (!entry.batches.includes(slot)) {
+        entry.batches.push(slot);
+        if (entry.batches.length > 20) entry.batches = entry.batches.slice(-20);
+        entry.count = (Number(entry.count) || 0) + 1;
+        recorded += 1;
+      }
+      entry.lastAt = now;
+      bucket[id] = entry;
+    }
+    const keys = Object.keys(bucket);
+    if (keys.length > 1200) {
+      keys.sort((a, b) => (bucket[b].lastAt || 0) - (bucket[a].lastAt || 0));
+      for (const oldKey of keys.slice(1200)) delete bucket[oldKey];
+    }
+    if (recorded > 0) this.impressionsDirty = true;
+    return { ok: true, batchId: slot, recorded };
+  }
+
+  markImpressionClicked(deviceId, itemId, at = Date.now()) {
+    if (!itemId) return;
+    const profileId = this.profileFor(deviceId).id;
+    const entry = this.impressions.profiles[profileId]?.[itemId];
+    if (entry && !entry.clickedAt) {
+      entry.clickedAt = Number(at) || Date.now();
+      this.impressionsDirty = true;
+    }
+  }
+
+  recordQueryOutcome(query, patch = {}) {
+    const text = cleanText(query, 60);
+    if (!text) return;
+    const key = text.toLowerCase();
+    const entry = this.queryStats.entries[key] || {
+      query: text,
+      runs: 0,
+      candidates: 0,
+      allowed: 0,
+      seriesFound: 0,
+      watched: 0,
+      loved: 0,
+      bounced: 0,
+      lastAt: 0
+    };
+    entry.runs += Number(patch.runs) || 0;
+    entry.candidates += Number(patch.candidates) || 0;
+    entry.allowed += Number(patch.allowed) || 0;
+    entry.seriesFound += Number(patch.seriesFound) || 0;
+    entry.watched += Number(patch.watched) || 0;
+    entry.loved += Number(patch.loved) || 0;
+    entry.bounced += Number(patch.bounced) || 0;
+    entry.lastAt = Math.max(Number(entry.lastAt) || 0, Number(patch.at) || Date.now());
+    this.queryStats.entries[key] = entry;
+    const keys = Object.keys(this.queryStats.entries);
+    if (keys.length > 400) {
+      keys.sort((a, b) => (this.queryStats.entries[b].lastAt || 0) - (this.queryStats.entries[a].lastAt || 0));
+      for (const oldKey of keys.slice(400)) delete this.queryStats.entries[oldKey];
+    }
+    this.queryStatsDirty = true;
+  }
+
+  queryPerformanceSummary(entries = []) {
+    const byKeyword = new Map();
+    for (const item of entries) {
+      const kw = cleanText(item?.keyword, 60).toLowerCase();
+      if (!kw) continue;
+      const stat = byKeyword.get(kw) || { watched: 0, loved: 0, bounced: 0 };
+      const durationMs = Math.max(0, Number(item.duration) || 0) * 1000;
+      const watchedMs = Math.max(0, Number(item.watchedMs) || 0);
+      const completion = durationMs > 0 ? Math.min(1, watchedMs / durationMs) : 0;
+      const isLoved = Boolean(item.likedAt) || Boolean(item.completedAt)
+        || (durationMs >= 60000 && completion >= 0.75);
+      const isBounced = !isLoved && (Boolean(item.dislikedAt) || Boolean(item.skippedAt)
+        || (durationMs >= 60000 && watchedMs > 0 && watchedMs < 45000));
+      if (watchedMs >= 30000 || item.completedAt) stat.watched += 1;
+      if (isLoved) stat.loved += 1;
+      if (isBounced) stat.bounced += 1;
+      byKeyword.set(kw, stat);
+    }
+    const scored = [];
+    for (const [key, stat] of Object.entries(this.queryStats.entries || {})) {
+      const hist = byKeyword.get(key) || { watched: 0, loved: 0, bounced: 0 };
+      const loved = Math.max(Number(stat.loved) || 0, hist.loved);
+      const watched = Math.max(Number(stat.watched) || 0, hist.watched);
+      const bounced = Math.max(Number(stat.bounced) || 0, hist.bounced);
+      const runs = Math.max(1, Number(stat.runs) || 1);
+      const yieldScore = round2(
+        (loved * 3 + watched + (Number(stat.seriesFound) || 0) * 1.5
+          + (Number(stat.allowed) || 0) * 0.25 - bounced * 2.5) / runs
+      );
+      scored.push({
+        query: stat.query,
+        runs,
+        allowed: Number(stat.allowed) || 0,
+        seriesFound: Number(stat.seriesFound) || 0,
+        loved,
+        bounced,
+        yieldScore
+      });
+    }
+    scored.sort((a, b) => b.yieldScore - a.yieldScore);
+    return {
+      highYieldQueries: scored.filter(s => s.yieldScore >= 1.5).slice(0, 6).map(s => s.query),
+      lowYieldQueries: scored.filter(s => s.yieldScore <= -0.5 || (s.runs >= 2 && s.allowed === 0))
+        .slice(-6).map(s => s.query),
+      stats: scored.slice(0, 20)
+    };
+  }
+
   analyzeBehavior(deviceId, profile = null, describeFn = null) {
     const resolvedProfile = profile || this.profileFor(deviceId);
     const entries = Object.values(this.profileHistoryEntries(deviceId, resolvedProfile));
+    const playlist = typeof this.env.getPlaylist === 'function' ? this.env.getPlaylist() || [] : [];
+    const playlistById = new Map(playlist.filter(Boolean).map(item => [item.id, item]));
     const now = Date.now();
     const lovedItems = [];
     const bouncedItems = [];
     const topicScores = {};
+    const microTopicScores = {};
+    const seriesBingeCounts = {};
+    const seriesBingeScores = {};
+    const seriesLastAt = {};
     const authorScores = {};
     const itemBehavior = {};
     let completedCount = 0;
 
     for (const entry of entries) {
       if (!entry || !entry.id) continue;
-      const durationMs = Math.max(0, Number(entry.duration) || 0) * 1000;
+      const libItem = playlistById.get(entry.id);
+      const enrichedEntry = libItem
+        ? { ...libItem, ...entry, author: entry.author || libItem.author, title: entry.title || libItem.title,
+            authorId: libItem.authorId, collectionId: libItem.collectionId, collectionTitle: libItem.collectionTitle,
+            provider: libItem.provider || libItem.source, verdict: libItem.verdict }
+        : entry;
+      const durationMs = Math.max(0, Number(entry.duration) || Number(libItem?.duration) || 0) * 1000;
       const watchedMs = Math.max(0, Number(entry.watchedMs) || 0);
       const completion = durationMs > 0 ? Math.min(1, watchedMs / durationMs) : 0;
       const ageDays = entry.lastAt ? Math.max(0, (now - entry.lastAt) / DAY_MS) : 30;
-      const decay = ageDays <= 14 ? 1 : ageDays <= 60 ? 0.5 : 0.25;
+      const decay = ageDays <= 7 ? 1.2 : ageDays <= 14 ? 1 : ageDays <= 60 ? 0.5 : 0.25;
 
       const isLoved = Boolean(entry.likedAt)
         || Boolean(entry.completedAt)
@@ -2519,31 +2506,49 @@ class SmartService {
       const weight = isLoved ? 3 * decay : isEngaged ? 1 * decay : isBounced ? -3 * decay : 0;
       if (isLoved) completedCount += 1;
 
-      const topic = typeof describeFn === 'function' ? describeFn(entry).topic : '';
+      const info = typeof describeFn === 'function' ? describeFn(enrichedEntry) : { topic: '', seriesKey: '', series: '' };
+      const topic = info.topic || '';
+      const seriesKey = info.seriesKey || '';
       if (signal) {
         itemBehavior[entry.id] = { signal, watchedMs, completion: round2(completion), lastAt: entry.lastAt || 0 };
       }
       if (weight && topic) {
         topicScores[topic] = round2((topicScores[topic] || 0) + weight);
       }
-      if (weight && entry.author) {
-        authorScores[entry.author] = round2((authorScores[entry.author] || 0) + weight);
+      const microTopics = Array.isArray(enrichedEntry.verdict?.microTopics)
+        ? enrichedEntry.verdict.microTopics : [];
+      if (weight && microTopics.length) {
+        for (const tag of microTopics) {
+          microTopicScores[tag] = round2((microTopicScores[tag] || 0) + weight);
+        }
+      }
+      if (seriesKey && (isLoved || isEngaged)) {
+        seriesBingeCounts[seriesKey] = (seriesBingeCounts[seriesKey] || 0) + (isLoved ? 1 : 0.5);
+        seriesBingeScores[seriesKey] = round2((seriesBingeScores[seriesKey] || 0) + (isLoved ? 4 * decay : 1.5 * decay));
+        seriesLastAt[seriesKey] = Math.max(seriesLastAt[seriesKey] || 0, entry.lastAt || 0);
+      }
+      const author = cleanText(enrichedEntry.author, 80);
+      if (weight && author) {
+        authorScores[author] = round2((authorScores[author] || 0) + weight);
       }
       if (isLoved) {
         lovedItems.push({
           id: entry.id,
-          title: cleanText(entry.title, 80),
-          author: cleanText(entry.author, 40),
+          title: cleanText(enrichedEntry.title, 80),
+          author: cleanText(author, 40),
           topic,
+          microTopics,
+          series: info.series || '',
           completion: round2(completion),
           lastAt: entry.lastAt || 0
         });
       } else if (isBounced) {
         bouncedItems.push({
           id: entry.id,
-          title: cleanText(entry.title, 80),
-          author: cleanText(entry.author, 40),
+          title: cleanText(enrichedEntry.title, 80),
+          author: cleanText(author, 40),
           topic,
+          microTopics,
           watchedSec: Math.round(watchedMs / 1000),
           lastAt: entry.lastAt || 0
         });
@@ -2552,6 +2557,56 @@ class SmartService {
 
     lovedItems.sort((a, b) => b.lastAt - a.lastAt);
     bouncedItems.sort((a, b) => b.lastAt - a.lastAt);
+
+    // Build bingedSeries summary for auto-continuation in batch evolution
+    const seriesLibrary = new Map();
+    if (typeof describeFn === 'function') {
+      for (const item of playlist) {
+        if (!item) continue;
+        const info = describeFn(item);
+        if (!info.seriesKey) continue;
+        let grp = seriesLibrary.get(info.seriesKey);
+        if (!grp) {
+          grp = { seriesKey: info.seriesKey, title: info.series || info.cleanTitle, total: 0, unwatched: 0, maxEp: 0, sampleItem: item };
+          seriesLibrary.set(info.seriesKey, grp);
+        }
+        grp.total += 1;
+        if (!this.isPlayedFor(item, deviceId)) grp.unwatched += 1;
+        if (info.episode > grp.maxEp) grp.maxEp = info.episode;
+      }
+    }
+    const bingedSeries = Object.entries(seriesBingeScores)
+      .map(([seriesKey, score]) => {
+        const lib = seriesLibrary.get(seriesKey);
+        return {
+          seriesKey,
+          title: lib?.title || '',
+          score,
+          watchedEpisodes: Math.round((seriesBingeCounts[seriesKey] || 0) * 10) / 10,
+          totalInLibrary: lib?.total || 0,
+          remainingUnwatched: lib?.unwatched || 0,
+          maxEpisodeInLibrary: lib?.maxEp || 0,
+          lastAt: seriesLastAt[seriesKey] || 0,
+          sampleItem: lib?.sampleItem || null
+        };
+      })
+      .filter(s => s.score > 0)
+      .sort((a, b) => b.score - a.score || b.lastAt - a.lastAt);
+
+    // Compute per-item unclicked batch impression stats
+    const impBucket = this.impressions.profiles[resolvedProfile.id] || {};
+    const impressionStats = {};
+    for (const [itemId, imp] of Object.entries(impBucket)) {
+      if (!imp) continue;
+      const batches = Array.isArray(imp.batches) ? imp.batches.length : (Number(imp.count) || 0);
+      impressionStats[itemId] = {
+        unclickedBatches: imp.clickedAt ? 0 : batches,
+        clickedAt: Number(imp.clickedAt) || 0,
+        lastAt: Number(imp.lastAt) || 0
+      };
+    }
+
+    const queryPerformance = this.queryPerformanceSummary(entries);
 
     const configuredStage = resolvedProfile && ['auto', 'icebreak', 'explore', 'growth'].includes(resolvedProfile.guidanceStage)
       ? resolvedProfile.guidanceStage : 'auto';
@@ -2566,8 +2621,13 @@ class SmartService {
       lovedItems: lovedItems.slice(0, 10),
       bouncedItems: bouncedItems.slice(0, 10),
       topicScores,
+      microTopicScores,
+      seriesBingeScores,
+      bingedSeries: bingedSeries.slice(0, 10),
       authorScores,
-      itemBehavior
+      itemBehavior,
+      impressionStats,
+      queryPerformance
     };
   }
 
@@ -2640,11 +2700,13 @@ class SmartService {
     };
     const entry = { ...existing };
     if (item.title) entry.title = cleanText(item.title, 240);
-    if (item.duration) entry.duration = Math.round(Number(item.duration) || 0);
+    if (item.duration) entry.duration = normalizeDurationSec(item.duration);
+    else entry.duration = normalizeDurationSec(entry.duration);
     if (item.author) entry.author = cleanText(item.author, 80);
     if (item.keyword) entry.keyword = cleanText(item.keyword, 120);
     for (const key of ['completedAt', 'skippedAt', 'dislikedAt', 'likedAt']) {
-      if (patch[key]) entry[key] = Number(patch[key]) || Date.now();
+      if (patch[key] === 0) entry[key] = 0;
+      else if (patch[key]) entry[key] = Number(patch[key]) || Date.now();
     }
     if (patch.watchedMs) {
       entry.watchedMs = Math.max(
@@ -2657,14 +2719,26 @@ class SmartService {
     entry.lastAt = Math.max(
       Number(entry.lastAt) || 0, Number(patch.lastAt) || Date.now());
     entries[item.id] = entry;
-    this.historyDirty = true;
+    if (patch.watchedMs || patch.completedAt || patch.likedAt || patch.playCount) {
+      this.markImpressionClicked(deviceId, item.id, entry.lastAt);
+    }
     this.pruneHistory();
-    this.saveHistory().catch(() => {});
+    if (this.db) {
+      this.db.upsertWatchHistory(deviceId, entry);
+      this.historyDirty = false;
+    } else {
+      this.historyDirty = true;
+      this.saveHistory().catch(() => {});
+    }
     return entry;
   }
 
   async saveHistory() {
     this.historyDirty = false;
+    if (this.db) {
+      this.db.syncWatchHistory(this.historyStore);
+      return;
+    }
     await this.writeJson('history.json', this.historyStore);
   }
 
@@ -2878,16 +2952,14 @@ class SmartService {
       });
       return true;
     };
-    if (this.env.refillQueries) {
-      const available = this.env.getPlaylist().filter(item=>!this.isHiddenFor(item,deviceId));
-      for (const terms of this.env.refillQueries(available, profile, behavior)) {
-        if (accepted.length >= Math.floor(limit / 2)) break;
-        terms.some(term=>add(term,'topic'));
-      }
-    }
+    const hasPersonalHistory = behavior.lovedItems.length >= 2 || Object.keys(behavior.microTopicScores || {}).length >= 2;
     const queryLevel = this.config.pipeline.queryGenerator;
     if (this.hasLlm(queryLevel)) {
       try {
+        const topMicroTopics = Object.entries(behavior.microTopicScores || {})
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 12)
+          .reduce((acc, [k, v]) => { acc[k] = v; return acc; }, {});
         const payload = {
           profile: {
             ageMin: profile.ageMin,
@@ -2902,25 +2974,36 @@ class SmartService {
           stage: behavior.effectiveStage,
           completedCount: behavior.completedCount,
           timeOfDay: this.timeOfDay(),
+          bingedSeries: (behavior.bingedSeries || []).slice(0, 6).map(s => ({
+            title: s.title,
+            watchedEpisodes: s.watchedEpisodes,
+            score: s.score
+          })),
+          microTopicScores: topMicroTopics,
           lovedItems: behavior.lovedItems.map(entry => ({
             title: entry.title,
             topic: entry.topic,
+            microTopics: entry.microTopics || [],
+            series: entry.series || '',
             completion: entry.completion
           })),
           bouncedItems: behavior.bouncedItems.map(entry => ({
             title: entry.title,
             topic: entry.topic,
+            microTopics: entry.microTopics || [],
             watchedSec: entry.watchedSec
           })),
           topicAffinities: behavior.topicScores,
+          highYieldQueries: behavior.queryPerformance?.highYieldQueries || [],
+          lowYieldQueries: behavior.queryPerformance?.lowYieldQueries || [],
           usedQueries: this.queryHistory.slice(0, 40)
             .map(entry => entry.query),
-          count: limit - accepted.length
+          count: limit
         };
         const result = await this.chat(queryLevel, [
           { role: 'system', content: QUERY_SYSTEM },
           { role: 'user', content: JSON.stringify(payload) }
-        ], { maxTokens: 500, temperature: 0.7 });
+        ], { maxTokens: 600, temperature: 0.7 });
         const parsed = parseJson(result.content);
         if (parsed && Array.isArray(parsed.queries)) {
           for (const entry of parsed.queries) {
@@ -2933,10 +3016,27 @@ class SmartService {
         this.audit('recommend.query_generation_failed', { error: error.message });
       }
     }
+    if (accepted.length < limit && this.env.refillQueries && !hasPersonalHistory) {
+      const available = this.env.getPlaylist().filter(item => !this.isHiddenFor(item, deviceId));
+      for (const terms of this.env.refillQueries(available, profile, behavior)) {
+        if (accepted.length >= limit) break;
+        terms.some(term => add(term, 'topic'));
+      }
+    }
     if (accepted.length < limit) {
+      // Fallback: derive series-focused queries from top micro-topics or templates
+      const topMicro = Object.entries(behavior.microTopicScores || {})
+        .filter(([, score]) => score > 0)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 4);
+      for (const [tag] of topMicro) {
+        if (accepted.length >= limit) break;
+        add(`${tag} 系列合集`, 'micro');
+      }
       for (const query of this.templateQueries(profile, deviceId, limit * 2, behavior)) {
         if (accepted.length >= limit) break;
-        add(query, 'template');
+        const seriesQuery = /(合集|系列|全集|纪录片|动画)$/.test(query) ? query : `${query} 系列`;
+        add(seriesQuery, 'template') || add(query, 'template');
       }
     }
     this.pruneQueries();
@@ -2952,38 +3052,41 @@ class SmartService {
       .map(item => item.title).filter(Boolean);
     const historyTitles = Object.values(this.historyEntries(deviceId))
       .map(entry => entry && entry.title).filter(Boolean);
-    const recent = this.recentHistory(deviceId, 2);
-    const recentAuthors = new Set(recent
-      .map(entry => cleanText(entry && entry.author, 80)).filter(Boolean));
-    const recentKeywords = new Set(recent
-      .map(entry => cleanText(entry && entry.keyword, 120)).filter(Boolean));
     const acceptedTitles = [];
-    const authorCounts = new Map();
-    const keywordCounts = new Map();
+    const seriesCounts = new Map();
+    const standaloneAuthorCounts = new Map();
+    const standaloneKeywordCounts = new Map();
     const result = [];
     const max = Math.max(1, Math.min(100, Number(limit) || 20));
+    const maxPerSeries = 8;
     for (const raw of Array.isArray(items) ? items : []) {
       if (result.length >= max) break;
       const item = sanitizeItem(raw);
       if (!item.id || !item.title) continue;
+      const desc = typeof this.env.describeItem === 'function' ? this.env.describeItem(raw) : null;
+      const seriesKey = desc?.seriesKey || raw.collectionId || '';
       if (isDuplicateTitle(item.title, existingTitles)
         || isDuplicateTitle(item.title, historyTitles)
         || isDuplicateTitle(item.title, acceptedTitles)) continue;
       if (similarToAny(item.title, existingTitles)
         || similarToAny(item.title, historyTitles)
         || similarToAny(item.title, acceptedTitles)) continue;
-      const author = item.author;
-      if (author) {
-        const count = authorCounts.get(author) || 0;
-        if (count >= 2) continue;
-        authorCounts.set(author, count + 1);
-      }
-      if (author && recentAuthors.has(author)) continue;
-      if (item.keyword && recentKeywords.has(item.keyword)) continue;
-      if (item.keyword) {
-        const count = keywordCounts.get(item.keyword) || 0;
-        if (count >= 2) continue;
-        keywordCounts.set(item.keyword, count + 1);
+      if (seriesKey) {
+        const sCount = seriesCounts.get(seriesKey) || 0;
+        if (sCount >= maxPerSeries) continue;
+        seriesCounts.set(seriesKey, sCount + 1);
+      } else {
+        const author = item.author;
+        if (author) {
+          const count = standaloneAuthorCounts.get(author) || 0;
+          if (count >= 2) continue;
+          standaloneAuthorCounts.set(author, count + 1);
+        }
+        if (item.keyword) {
+          const count = standaloneKeywordCounts.get(item.keyword) || 0;
+          if (count >= 3) continue;
+          standaloneKeywordCounts.set(item.keyword, count + 1);
+        }
       }
       result.push(raw);
       acceptedTitles.push(item.title);
@@ -3231,7 +3334,33 @@ class SmartService {
         return item ? { ...item, source: 'recommend', verdict } : null;
       })
       .filter(Boolean);
-    const diverse = this.diversify(allowed, deviceId, this.config.refillCount);
+    const expanded = await this.expandSeriesCandidates(allowed, deviceId, profile, {
+      maxSeries: options.maxSeriesExpand ?? 2,
+      maxEpisodesPerSeries: options.maxEpisodesPerSeries ?? 6
+    });
+    const combinedAllowed = [...allowed, ...expanded];
+    // Update Query Bandit stats
+    const allowedByQuery = new Map();
+    const seriesByQuery = new Map();
+    for (const item of combinedAllowed) {
+      const kw = cleanText(item.keyword, 60);
+      if (!kw) continue;
+      allowedByQuery.set(kw, (allowedByQuery.get(kw) || 0) + 1);
+      if (item.collectionId || (this.env.describeItem && this.env.describeItem(item).seriesKey)) {
+        seriesByQuery.set(kw, (seriesByQuery.get(kw) || 0) + 1);
+      }
+    }
+    for (const query of queries) {
+      const candsForQuery = candidates.filter(c => cleanText(c.keyword, 60) === query).length;
+      this.recordQueryOutcome(query, {
+        runs: 1,
+        candidates: candsForQuery,
+        allowed: allowedByQuery.get(query) || 0,
+        seriesFound: seriesByQuery.get(query) || 0,
+        at: now
+      });
+    }
+    const diverse = this.diversify(combinedAllowed, deviceId, options.insertLimit || this.config.refillCount);
     let inserted = { added: 0, items: [] };
     if (diverse.length) {
       inserted = await this.insertItems(
@@ -3296,19 +3425,35 @@ class SmartService {
 
   onProgress(deviceId, item, position, duration, watchMs = 0) {
     if (!deviceId || !item || !item.id) return { ok: false };
+    const itemDurSec = normalizeDurationSec(item.duration);
+    const rawDur = Math.max(0, Number(duration) || 0);
+    const rawPos = Math.max(0, Number(position) || 0);
+    const isMsInput = rawDur > 86400
+      || (itemDurSec > 0 && rawDur >= itemDurSec * 100)
+      || (rawDur === 0 && itemDurSec > 0 && rawPos > itemDurSec * 10);
+    const total = rawDur > 0 ? (isMsInput ? rawDur / 1000 : rawDur) : itemDurSec;
+    const at = isMsInput ? rawPos / 1000 : rawPos;
     if (isMediaItem(item)) {
-      const total = Math.max(0, Number(duration) || Number(item.duration) || 0);
-      const at = Math.max(0, Number(position) || 0);
+      const watched = Math.max(0, Math.round(Number(watchMs) || 0));
+      if (watched > 0) {
+        this.recordHistory(deviceId, item, { watchedMs: watched, lastAt: Date.now() });
+      }
+      if (total > 0 && at >= total - 1 && !this.completed.has(`${deviceId}:${item.id}`)) {
+        this.completed.add(`${deviceId}:${item.id}`);
+        this.recordHistory(deviceId, item, {
+          completedAt: Date.now(),
+          playCount: 1,
+          watchedMs: Math.round(total * 1000)
+        });
+      }
       return {
         ok: true,
         media: true,
         completed: total > 0 && at >= total - 1,
-        percent: total > 0 ? round2(at / total * 100) : 0
+        percent: total > 0 ? round2(Math.min(100, (at / total) * 100)) : 0
       };
     }
-    const total = Math.max(0, Number(duration) || Number(item.duration) || 0);
-    const at = Math.max(0, Number(position) || 0);
-    const percent = total > 0 ? (at / total) * 100 : 0;
+    const percent = total > 0 ? Math.min(100, (at / total) * 100) : 0;
     const key = `${deviceId}:${item.id}`;
     const watched = Math.max(0, Math.round(Number(watchMs) || 0));
     if (watched > 0) {
@@ -3317,6 +3462,8 @@ class SmartService {
         lastAt: Date.now()
       });
     }
+    const batchMode = Boolean(this.evolution?.config?.enabled);
+    const criticallyLow = this.visibleCount(deviceId) < 12;
     if (total > 0 && at >= total - 1) {
       if (!this.completed.has(key)) {
         this.completed.add(key);
@@ -3324,17 +3471,19 @@ class SmartService {
         this.recordHistory(deviceId, item, {
           completedAt: Date.now(),
           playCount: 1,
-          watchedMs: total * 1000
+          watchedMs: Math.round(total * 1000)
         });
         this.persistPlaylist();
-        this.triggerRecommend(deviceId, {
-          currentId: item.id,
-          reason: 'completed'
-        });
+        if (!batchMode || criticallyLow) {
+          this.triggerRecommend(deviceId, {
+            currentId: item.id,
+            reason: 'completed'
+          });
+        }
       }
       return { ok: true, completed: true, percent: 100 };
     }
-    if (percent >= this.config.midwayPercent) {
+    if (percent >= this.config.midwayPercent && (!batchMode || criticallyLow)) {
       const result = this.maybeRecommendAtMidway(deviceId, item);
       return {
         ok: true,
@@ -3353,11 +3502,24 @@ class SmartService {
     if (!deviceId || !item || !item.id) {
       return { ok: false, error: 'invalid_request' };
     }
-    if (isMediaItem(item)) {
-      return { ok: true, played: false, nextId: '', recommending: false, media: true };
-    }
     const type = String(event || '').toLowerCase();
     const now = Date.now();
+    if (isMediaItem(item)) {
+      if (['complete', 'completed', 'ended', 'finish'].includes(type)) {
+        this.recordHistory(deviceId, item, {
+          completedAt: now,
+          playCount: 1,
+          watchedMs: Math.max(1, Number(item.duration) || 0) * 1000
+        });
+      } else if (['skip', 'skipped', 'next'].includes(type)) {
+        this.recordHistory(deviceId, item, { skippedAt: now, playCount: 1 });
+      } else if (['start', 'play', 'resume'].includes(type)) {
+        this.recordHistory(deviceId, item, { playCount: 1, lastAt: now });
+      }
+      return { ok: true, played: false, nextId: '', recommending: false, media: true };
+    }
+    const batchMode = Boolean(this.evolution?.config?.enabled);
+    const criticallyLow = this.visibleCount(deviceId) < 12;
     let played = false;
     let recommend = null;
     if (['complete', 'completed', 'ended', 'finish'].includes(type)) {
@@ -3367,10 +3529,12 @@ class SmartService {
         playCount: 1,
         watchedMs: Math.max(1, Number(item.duration) || 0) * 1000
       });
-      recommend = this.triggerRecommend(deviceId, {
-        currentId: item.id,
-        reason: 'complete'
-      });
+      if (!batchMode || criticallyLow) {
+        recommend = this.triggerRecommend(deviceId, {
+          currentId: item.id,
+          reason: 'complete'
+        });
+      }
     } else if (['skip', 'skipped', 'next'].includes(type)) {
       // Skipping is not the same as finishing. Keep the item out of rotation
       // with the short skip cooldown instead of hiding it for replayAfterDays.
@@ -3378,10 +3542,12 @@ class SmartService {
         skippedAt: now,
         playCount: 1
       });
-      recommend = this.triggerRecommend(deviceId, {
-        currentId: item.id,
-        reason: 'skip'
-      });
+      if (!batchMode || criticallyLow) {
+        recommend = this.triggerRecommend(deviceId, {
+          currentId: item.id,
+          reason: 'skip'
+        });
+      }
     } else if (['start', 'play', 'resume'].includes(type)) {
       this.recordHistory(deviceId, item, {
         playCount: 1,
@@ -3395,6 +3561,243 @@ class SmartService {
       played,
       nextId: next ? next.id : '',
       recommending: Boolean(recommend)
+    };
+  }
+
+  async expandSeriesCandidates(seedItems, deviceId, profile, options = {}) {
+    if (typeof this.env.expandSeries !== 'function') return [];
+    const maxSeries = Math.max(0, Math.min(8, Number(options.maxSeries) || 2));
+    const maxEpisodesPerSeries = Math.max(2, Math.min(16, Number(options.maxEpisodesPerSeries) || 6));
+    if (!maxSeries || !Array.isArray(seedItems) || !seedItems.length) return [];
+    const playlistIds = new Set((this.env.getPlaylist ? this.env.getPlaylist() : [])
+      .map(item => item && item.id).filter(Boolean));
+    const seenIds = new Set(seedItems.map(item => item && item.id).filter(Boolean));
+    const seenSeries = new Set();
+    const expandedRaw = [];
+    let seriesCount = 0;
+
+    // Prefer items that already have collectionId or high appeal/score
+    const orderedSeeds = [...seedItems].sort((a, b) =>
+      (Number(Boolean(b.collectionId)) - Number(Boolean(a.collectionId)))
+      || ((b.verdict?.scores?.appeal || 0) - (a.verdict?.scores?.appeal || 0))
+    );
+
+    for (const seed of orderedSeeds) {
+      if (seriesCount >= maxSeries) break;
+      if (!seed || seed.mediaKind === 'local') continue;
+      const key = seed.collectionId || `${seed.provider || ''}:${seed.authorId || ''}:${seed.id}`;
+      if (seenSeries.has(key)) continue;
+      seenSeries.add(key);
+      let siblings = [];
+      try {
+        siblings = await this.env.expandSeries(seed, {
+          maxEpisodes: maxEpisodesPerSeries,
+          startAfterEpisode: Number(options.startAfterEpisode) || 0
+        });
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(siblings) || siblings.length < 2) continue;
+      const fresh = [];
+      for (const ep of siblings) {
+        const sanitized = sanitizeItem(ep);
+        if (!sanitized.id || !sanitized.title) continue;
+        if (playlistIds.has(sanitized.id) || seenIds.has(sanitized.id)
+            || this.reviews[sanitized.id] || this.env.blocked?.(sanitized.id)) continue;
+        seenIds.add(sanitized.id);
+        fresh.push({ ...ep, ...sanitized, keyword: ep.keyword || seed.keyword || '' });
+      }
+      if (fresh.length) {
+        seriesCount += 1;
+        expandedRaw.push(...fresh);
+      }
+    }
+    if (!expandedRaw.length) return [];
+    const review = await this.classify(expandedRaw, {
+      source: 'recommend',
+      deviceId,
+      profile
+    });
+    const byId = new Map(expandedRaw.map(item => [item.id, item]));
+    return review.allowed
+      .map(verdict => {
+        const item = byId.get(verdict.id);
+        return item ? { ...item, source: 'recommend', verdict } : null;
+      })
+      .filter(Boolean);
+  }
+
+  getHomeSnapshot(deviceId) {
+    const profileId = this.profileFor(deviceId).id;
+    const snap = this.evolution?.snapshots?.[profileId];
+    return snap && Array.isArray(snap.itemIds) && snap.itemIds.length ? snap : null;
+  }
+
+  refreshHomeSnapshot(deviceId, rankedItems = null, batchId = '') {
+    const profile = this.profileFor(deviceId);
+    const slot = cleanText(batchId, 32) || currentBatchId();
+    let picks = [];
+    if (Array.isArray(rankedItems)) {
+      picks = rankedItems
+        .filter(item => item && item.featured && !item.position && !item.played)
+        .slice(0, 16)
+        .map(item => item.id);
+    } else if (typeof this.env.buildRankedHome === 'function') {
+      const ranked = this.env.buildRankedHome(deviceId, null);
+      picks = (Array.isArray(ranked) ? ranked : [])
+        .filter(item => item && item.featured && !item.position && !item.played)
+        .slice(0, 16)
+        .map(item => item.id);
+    }
+    if (!picks.length) return null;
+    const snapshot = { batchId: slot, createdAt: Date.now(), itemIds: picks };
+    this.evolution.snapshots[profile.id] = snapshot;
+    this.evolutionDirty = true;
+    return snapshot;
+  }
+
+  async evolveBatch(deviceId = '', options = {}) {
+    if (!this.config.enabled) {
+      return { ok: false, reason: 'disabled' };
+    }
+    if (this.evolutionRunning) {
+      return { ok: false, reason: 'running' };
+    }
+    this.evolutionRunning = true;
+    const now = Date.now();
+    const batchId = cleanText(options.batchId, 32) || currentBatchId(now);
+    const targetDevice = deviceId || (() => {
+      const devices = this.env.getDevices?.() || [];
+      const latest = devices.reduce((best, dev) => !best || dev.lastSeen > best.lastSeen ? dev : best, null);
+      return latest?.id || '';
+    })();
+    const profile = options.profile || this.profileFor(targetDevice);
+    try {
+      const behavior = this.analyzeBehavior(targetDevice, profile, this.env.describeItem);
+      const cfg = this.evolution.config;
+      let continuedEpisodes = 0;
+      const continuedSeriesTitles = [];
+
+      // Stage A: Continue & expand active / binged series that are running low on unwatched episodes
+      const needMore = (behavior.bingedSeries || [])
+        .filter(s => s.sampleItem && s.remainingUnwatched < 3)
+        .slice(0, cfg.maxSeriesExpandPerBatch);
+      for (const s of needMore) {
+        const more = await this.expandSeriesCandidates([s.sampleItem], targetDevice, profile, {
+          maxSeries: 1,
+          maxEpisodesPerSeries: 8,
+          startAfterEpisode: s.maxEpisodeInLibrary || 0
+        });
+        if (more.length) {
+          const inserted = await this.insertItems(more, targetDevice);
+          if (inserted.added > 0) {
+            continuedEpisodes += inserted.added;
+            continuedSeriesTitles.push(s.title || s.seriesKey);
+          }
+        }
+      }
+
+      // Stage B: Pure-interest new series discovery (bypasses lowWatermark lock!)
+      let discoveryResult = { ok: true, added: 0, queries: [], candidates: 0 };
+      if (typeof this.env.search === 'function' && options.skipDiscovery !== true) {
+        discoveryResult = await this.recommend(targetDevice, {
+          force: true,
+          reason: `batch:${batchId}`,
+          profile,
+          maxSeriesExpand: cfg.maxSeriesExpandPerBatch,
+          maxEpisodesPerSeries: 6,
+          insertLimit: cfg.maxNewItemsPerBatch
+        });
+      }
+
+      // Stage C: Build & lock the new stable home snapshot for this half-day batch
+      const snapshot = this.refreshHomeSnapshot(targetDevice, null, batchId);
+      const staleCount = Object.values(behavior.impressionStats || {})
+        .filter(imp => imp && !imp.clickedAt && imp.unclickedBatches >= cfg.staleBatchThreshold).length;
+      const topMicroTopics = Object.entries(behavior.microTopicScores || {})
+        .filter(([, score]) => score > 0)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 8)
+        .map(([tag, score]) => ({ tag, score }));
+
+      const summary = {
+        batchId,
+        at: now,
+        deviceId: targetDevice,
+        profileId: profile.id,
+        continuedSeries: continuedSeriesTitles,
+        continuedEpisodes,
+        queries: discoveryResult.queries || [],
+        discoveredAdded: Number(discoveryResult.added) || 0,
+        staleRotated: staleCount,
+        topMicroTopics,
+        snapshotCount: snapshot ? snapshot.itemIds.length : 0
+      };
+      this.evolution.lastBatchId = batchId;
+      this.evolution.lastRunAt = now;
+      this.evolution.lastSummary = summary;
+      this.evolutionDirty = true;
+      await this.flush();
+      if (typeof this.env.playlistChanged === 'function') this.env.playlistChanged();
+      this.audit('evolution.batch_finished', summary);
+      return { ok: true, ...summary };
+    } catch (error) {
+      this.audit('evolution.batch_failed', { batchId, error: error.message });
+      return { ok: false, reason: 'error', message: error.message };
+    } finally {
+      this.evolutionRunning = false;
+    }
+  }
+
+  async maybeRunScheduledBatch(now = Date.now()) {
+    if (!this.config.enabled || !this.config.autoRecommend || !this.evolution?.config?.enabled) {
+      return { ran: false, reason: 'disabled' };
+    }
+    if (this.evolutionRunning || this.recommendRunning) {
+      return { ran: false, reason: 'running' };
+    }
+    const batchId = currentBatchId(now);
+    if (this.evolution.lastBatchId === batchId) {
+      return { ran: false, reason: 'already_ran', batchId };
+    }
+    const hour = new Date(now).getHours();
+    const hours = this.evolution.config.scheduleHours || [4, 13];
+    const amHour = hours[0] ?? 4;
+    const pmHour = hours[1] ?? 13;
+    const isDue = (batchId.endsWith('-am') && hour >= amHour)
+      || (batchId.endsWith('-pm') && hour >= pmHour);
+    if (!isDue) {
+      return { ran: false, reason: 'not_due', batchId };
+    }
+    const result = await this.evolveBatch('', { batchId });
+    return { ran: Boolean(result.ok), batchId, result };
+  }
+
+  evolutionStatus(deviceId = '') {
+    const profile = this.profileFor(deviceId);
+    const behavior = this.analyzeBehavior(deviceId, profile, this.env.describeItem);
+    const topMicroTopics = Object.entries(behavior.microTopicScores || {})
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 12)
+      .map(([tag, score]) => ({ tag, score }));
+    return {
+      ok: true,
+      currentBatchId: currentBatchId(),
+      config: this.evolution.config,
+      lastBatchId: this.evolution.lastBatchId,
+      lastRunAt: this.evolution.lastRunAt,
+      lastSummary: this.evolution.lastSummary,
+      snapshot: this.evolution.snapshots[profile.id] || null,
+      topMicroTopics,
+      bingedSeries: (behavior.bingedSeries || []).map(s => ({
+        seriesKey: s.seriesKey,
+        title: s.title,
+        score: s.score,
+        watchedEpisodes: s.watchedEpisodes,
+        totalInLibrary: s.totalInLibrary,
+        remainingUnwatched: s.remainingUnwatched
+      })),
+      queryPerformance: behavior.queryPerformance
     };
   }
 
@@ -3439,6 +3842,8 @@ module.exports = {
   asStringArray,
   sha256,
   dayKey,
+  currentBatchId,
+  defaultEvolutionState,
   mergeDeep,
   maskSecret,
   parseJson,

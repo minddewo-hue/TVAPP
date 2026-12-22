@@ -4,10 +4,14 @@ const crypto = require('node:crypto');
 
 function remoteItem(entry, keyword) {
   const {provider, id, title, author, description, duration, cover} = entry;
-  if (!title || duration < 120 || duration > 3600 || !Number.isFinite(duration)) return null;
+  if (!title || duration < 90 || duration > 5400 || !Number.isFinite(duration)) return null;
+  const page = Math.max(0, Math.round(Number(entry.page) || 0));
+  const episode = Math.max(0, Math.round(Number(entry.episode) || 0));
   let url;
   if (provider === 'bilibili' && /^BV[a-zA-Z0-9]{10}$/.test(id)) {
-    url = `https://www.bilibili.com/video/${id}`;
+    url = page > 1
+      ? `https://www.bilibili.com/video/${id}?p=${page}`
+      : `https://www.bilibili.com/video/${id}`;
   } else if (provider === 'youtube' && /^[\w-]{11}$/.test(id)) {
     url = `https://www.youtube.com/watch?v=${id}`;
   } else return null;
@@ -15,7 +19,9 @@ function remoteItem(entry, keyword) {
     id: 'link-' + crypto.createHash('sha1').update(url).digest('hex').slice(0,16),
     mediaKind:'remote', provider, url, title, author, description, duration, cover, keyword,
     authorId:String(entry.authorId || ''), collectionId:String(entry.collectionId || ''),
-    collectionTitle:entry.collectionTitle || ''
+    collectionTitle:entry.collectionTitle || '',
+    ...(page > 0 ? { page } : {}),
+    ...(episode > 0 ? { episode } : {})
   };
 }
 

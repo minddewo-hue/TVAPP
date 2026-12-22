@@ -1,6 +1,14 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const {
+  SESSION_COOKIE_NAME,
+  parseCookies,
+  createSessionToken,
+  verifySessionToken,
+  serializeSessionCookie,
+  clearSessionCookie
+} = require('../src/security/session');
 
 function createAuth({ adminToken = '', publicMode = false } = {}) {
   const token = String(adminToken || '').trim();
@@ -17,13 +25,35 @@ function createAuth({ adminToken = '', publicMode = false } = {}) {
     return crypto.timingSafeEqual(hash, tokenHash);
   }
 
+  function hasValidSessionCookie(request) {
+    if (!tokenHash) return false;
+    const cookies = parseCookies(request?.headers?.cookie);
+    const sessionVal = cookies[SESSION_COOKIE_NAME];
+    return Boolean(sessionVal && verifySessionToken(sessionVal, tokenHash));
+  }
+
   function isAdminAuthorized(request) {
     if (!tokenHash) return true;
     const header = request.headers['x-admin-token'];
     const auth = request.headers.authorization;
     const bearer = typeof auth === 'string' && auth.startsWith('Bearer ')
       ? auth.slice(7).trim() : '';
-    return adminTokenMatches(header) || adminTokenMatches(bearer);
+    return adminTokenMatches(header)
+      || adminTokenMatches(bearer)
+      || hasValidSessionCookie(request);
+  }
+
+  function issueSessionCookie(options = {}) {
+    if (!tokenHash) return '';
+    const sessionToken = createSessionToken(tokenHash, options.ttlMs);
+    return serializeSessionCookie(sessionToken, {
+      maxAgeSec: options.maxAgeSec || 2592000,
+      secure: Boolean(options.secure)
+    });
+  }
+
+  function revokeSessionCookie(options = {}) {
+    return clearSessionCookie({ secure: Boolean(options.secure) });
   }
 
   function hasTvDevice(request) {
@@ -38,9 +68,11 @@ function createAuth({ adminToken = '', publicMode = false } = {}) {
 
   function routeProtection(method, pathname) {
     if (!pathname.startsWith('/api/')) return 'open';
-    if (pathname === '/api/auth/status') return 'open';
     const route = `${method} ${pathname}`;
     const open = new Set([
+      'GET /api/auth/status',
+      'POST /api/auth/login',
+      'POST /api/auth/logout',
       'GET /api/health',
       'GET /api/status',
       'GET /api/events',
@@ -52,26 +84,41 @@ function createAuth({ adminToken = '', publicMode = false } = {}) {
       'POST /api/crash-report'
     ]);
     if (open.has(route)) return 'open';
+
+    if ((method === 'GET' || method === 'HEAD') && pathname.startsWith('/api/video/')) {
+      return 'open';
+    }
     if (method === 'GET' && (
       pathname.startsWith('/api/prepare/')
       || pathname.startsWith('/api/cover/')
-      || pathname.startsWith('/api/video/')
       || pathname.startsWith('/api/subtitle/')
     )) return 'open';
+
+    const adminExplicit = new Set([
+      'GET /api/db/health',
+      'GET /api/seeds',
+      'GET /api/growth/digest',
+      'POST /api/growth/reward'
+    ]);
+    if (adminExplicit.has(route)) return 'admin';
+
     if (method === 'GET' && (
       pathname === '/api/smart/status'
       || pathname === '/api/report'
       || pathname === '/api/growth/passport'
-      || pathname.startsWith('/api/challenges/')
+      || pathname === '/api/series'
       || pathname.startsWith('/api/series/')
+      || pathname.startsWith('/api/challenges/')
     )) return 'tv';
+
     if (method === 'POST' && (
       pathname === '/api/feedback'
+      || pathname === '/api/impressions'
       || pathname === '/api/smart/recommend'
       || pathname === '/api/viewing/request'
-      || pathname === '/api/growth/wish'
       || pathname.startsWith('/api/challenges/')
     )) return 'tv';
+
     return 'admin';
   }
 
@@ -80,7 +127,10 @@ function createAuth({ adminToken = '', publicMode = false } = {}) {
     publicMode: Boolean(publicMode),
     tokenHash,
     adminTokenMatches,
+    hasValidSessionCookie,
     isAdminAuthorized,
+    issueSessionCookie,
+    revokeSessionCookie,
     hasTvDevice,
     deviceDigest,
     routeProtection

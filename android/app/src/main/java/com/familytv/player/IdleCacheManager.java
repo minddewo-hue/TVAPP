@@ -18,8 +18,8 @@ import java.util.concurrent.ExecutorService;
 /**
  * Smart idle-aware background video downloader.
  * Automatically prefetches approved videos into local storage when the TV is idle
- * (on Home screen, paused, or playing a local cached file) and immediately yields
- * bandwidth when the user streams an uncached online video.
+ * (on Home screen, paused, or playing a local cached file) and immediately cancels
+ * both in-flight {@code prepare()} and active downloads when foreground playback needs bandwidth.
  */
 final class IdleCacheManager {
     private static final String TAG = "IdleCacheManager";
@@ -44,6 +44,8 @@ final class IdleCacheManager {
     private final Map<String, Long> retryAt = new HashMap<>();
     private volatile boolean running;
     private volatile String activeId;
+    private volatile ServerApi.PrepareCall activePrepareCall;
+    private volatile boolean preemptRequested;
 
     IdleCacheManager(ExecutorService worker, Handler mainHandler, Host host) {
         this.worker = worker;
@@ -61,6 +63,15 @@ final class IdleCacheManager {
         }
     }
 
+    /** Immediately cancels any in-flight background prepare() or download for foreground playback. */
+    synchronized void preempt() {
+        preemptRequested = true;
+        ServerApi.PrepareCall prep = activePrepareCall;
+        if (prep != null) {
+            prep.cancel();
+        }
+    }
+
     String statusText(List<ServerApi.PlaylistItem> items) {
         VideoCache cache = host.cache();
         if (cache == null || items == null || items.isEmpty()) return "";
@@ -71,7 +82,7 @@ final class IdleCacheManager {
         return cached > 0 ? "已缓存秒播 " + cached + "/" + items.size() : "闲时自动缓存";
     }
 
-    void trigger() {
+    synchronized void trigger() {
         if (running || !host.isIdleForCaching()) return;
         final VideoCache store = host.cache();
         final ServerApi service = host.api();
@@ -80,13 +91,16 @@ final class IdleCacheManager {
         if (items.isEmpty()) return;
         final String playing = host.currentPlayingId();
         running = true;
-        host.onStatusChanged();
+        preemptRequested = false;
+        mainHandler.post(host::onStatusChanged);
+
         worker.execute(() -> {
             String selected = null;
             boolean success = false;
             boolean yielded = false;
+            ServerApi.PrepareCall prepCall = new ServerApi.PrepareCall();
+            activePrepareCall = prepCall;
             try {
-                // Proactively evict orphans, skipped, and watched videos if space is tight.
                 if (!store.prepareSpaceForBackground(BACKGROUND_HEADROOM_BYTES)) {
                     return;
                 }
@@ -115,20 +129,23 @@ final class IdleCacheManager {
 
                     @Override
                     public boolean requested() {
+                        if (preemptRequested || prepCall.isCancelled()
+                                || Thread.currentThread().isInterrupted()) {
+                            return true;
+                        }
                         long t = SystemClock.elapsedRealtime();
                         if (t >= checkAt) {
                             metered = !host.isUnmetered();
                             checkAt = t + 1000;
                         }
-                        return metered || !host.isIdleForCaching() || host.cache() != store
-                            || Thread.currentThread().isInterrupted();
+                        return metered || !host.isIdleForCaching() || host.cache() != store;
                     }
                 };
                 if (stop.requested()) {
                     yielded = true;
                     return;
                 }
-                String url = service.prepare(selected, null, true, true);
+                String url = service.prepare(selected, prepCall, true, true);
                 if (stop.requested()) {
                     yielded = true;
                     return;
@@ -143,8 +160,14 @@ final class IdleCacheManager {
                     Log.i(TAG, "Idle cached " + selected + " bytes=" + file.length());
                 }
             } catch (IOException | RuntimeException error) {
-                Log.w(TAG, "Cache unavailable for " + selected + ": " + error.getMessage());
+                yielded = preemptRequested || prepCall.isCancelled();
+                if (!yielded) {
+                    Log.w(TAG, "Cache unavailable for " + selected + ": " + error.getMessage());
+                }
             } finally {
+                if (activePrepareCall == prepCall) {
+                    activePrepareCall = null;
+                }
                 boolean more = selected != null;
                 if (more && !success && !yielded && host.isForeground()
                         && !host.isScheduleBlocked() && store == host.cache() && host.isUnmetered()) {
@@ -156,8 +179,10 @@ final class IdleCacheManager {
                 final boolean didSuccess = success;
                 final boolean didYield = yielded;
                 activeId = null;
-                mainHandler.post(() -> {
+                synchronized (IdleCacheManager.this) {
                     running = false;
+                }
+                mainHandler.post(() -> {
                     host.onStatusChanged();
                     if (didSuccess && finishedId != null) {
                         host.onItemCached(finishedId);
@@ -174,18 +199,16 @@ final class IdleCacheManager {
         List<ServerApi.PlaylistItem> queue = new ArrayList<>();
         Set<String> added = new HashSet<>();
 
-        // 1. Favorites
         for (ServerApi.PlaylistItem item : items) {
             if ("like".equals(item.feedback) && added.add(item.id)) queue.add(item);
         }
-        // 2. Continue watching
         List<ServerApi.PlaylistItem> resuming = new ArrayList<>();
         for (ServerApi.PlaylistItem item : items) {
             if (item.position > 0 && !item.played && added.add(item.id)) resuming.add(item);
         }
         Collections.sort(resuming, (a, b) -> Long.compare(b.updatedAt, a.updatedAt));
         queue.addAll(resuming);
-        // 3. Featured home picks (shorter first so multiple cards become instant-play quickly)
+
         List<ServerApi.PlaylistItem> featured = new ArrayList<>();
         for (ServerApi.PlaylistItem item : items) {
             if (item.featured && !item.played && !item.skipped
@@ -196,7 +219,7 @@ final class IdleCacheManager {
         }
         sortShorterFirst(featured);
         queue.addAll(featured);
-        // 4. Remaining unwatched items balanced round-robin across topics
+
         Map<String, List<ServerApi.PlaylistItem>> byTopic = new LinkedHashMap<>();
         for (ServerApi.PlaylistItem item : items) {
             if (!item.played && !item.skipped && !"skip".equals(item.feedback)

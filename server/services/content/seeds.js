@@ -1,24 +1,24 @@
 'use strict';
 
 /**
- * Curated starter seeds for a 9-year-old boy transitioning from gaming clips & short videos
- * into creative logic, science experiments, engineering, history, nature, and English.
+ * Curated starter seeds aligned with catalog.js topics taxonomy:
+ * ['太空探索', '自然世界', '逻辑与造物', '科学实验室', '历史与地理', '英语大冒险', '运动与动手', '健康好故事']
  */
 const YOUTUBE_SEEDS = [
   { handle: 'MarkRober', name: 'Mark Rober (硬核科学工程)', topic: '科学实验室' },
-  { handle: 'Kurzgesagt', name: 'Kurzgesagt (宇宙与科学动画)', topic: '宇宙与地球' },
+  { handle: 'Kurzgesagt', name: 'Kurzgesagt (宇宙与科学动画)', topic: '太空探索' },
   { handle: 'SciShowKids', name: 'SciShow Kids (趣味英语科普)', topic: '英语大冒险' },
   { handle: 'CrashCourseKids', name: 'Crash Course Kids (科学思维)', topic: '科学实验室' },
   { handle: 'TEDEd', name: 'TED-Ed (思维谜题与历史)', topic: '逻辑与造物' },
-  { handle: 'BBCEarth', name: 'BBC Earth (自然纪录片)', topic: '宇宙与地球' },
-  { handle: 'NASA', name: 'NASA (航天探索)', topic: '宇宙与地球' },
+  { handle: 'BBCEarth', name: 'BBC Earth (自然纪录片)', topic: '自然世界' },
+  { handle: 'NASA', name: 'NASA (航天探索)', topic: '太空探索' },
   { handle: 'NatGeo', name: 'National Geographic (地理探索)', topic: '历史与地理' }
 ];
 
 const BILIBILI_SEEDS = [
   { uid: '946974', name: '影视飓风 (科技与影像原理)', topic: '科学实验室' },
   { uid: '20259914', name: '毕导 (趣味科学实验)', topic: '科学实验室' },
-  { uid: '488978908', name: '无穷小亮的科普日常 (自然生物)', topic: '宇宙与地球' },
+  { uid: '488978908', name: '无穷小亮的科普日常 (自然生物)', topic: '自然世界' },
   { uid: '163637592', name: '李永乐老师 (趣味数学与物理)', topic: '逻辑与造物' },
   { uid: '7584632', name: '央视纪录 (精品纪录片)', topic: '历史与地理' }
 ];

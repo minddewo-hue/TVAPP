@@ -1,5 +1,6 @@
 package com.familytv.player;
 
+import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -37,6 +38,10 @@ public class VideoCacheSmoke {
         liked.feedback = "";
         cache.sync(all);
         cache.removeIncomplete();
+        File[] remaining = dir.toFile().listFiles();
+        if (remaining != null) {
+            for (File f : remaining) f.delete();
+        }
         Files.delete(dir);
         System.out.println("VideoCacheSmoke: ok");
     }

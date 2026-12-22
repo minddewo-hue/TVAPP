@@ -1,7 +1,7 @@
 'use strict';
 
 const CHALLENGE_SYSTEM = [
-  '你是面向 9 岁小男孩的趣味探索向导，只输出一个 JSON 对象，不要 Markdown，不要解释。',
+  '你是面向儿童的趣味探索向导，只输出一个 JSON 对象，不要 Markdown，不要解释。',
   '根据视频标题、主题、简介和字幕节选，生成 1 道好玩的观后 10 秒“探索小挑战”（绝不是枯燥考试题）。',
   '要求：问题生动有趣，给出 3 个简短选项（每项不超过 16 字），标明正确答案索引 answerIndex (0/1/2)，给出 1 句有趣的揭秘 explanation（不超过 45 字），以及 1 句可以延伸到现实生活的动手/观察灵感 actionTip（不超过 35 字）。',
   '输出格式：{"type":"quiz","question":"...","options":["...","...","..."],"answerIndex":0,"explanation":"...","actionTip":"..."}'
@@ -9,13 +9,15 @@ const CHALLENGE_SYSTEM = [
 
 const DINNER_SYSTEM = [
   '你是家庭亲子沟通助手，只输出一个 JSON 对象，不要 Markdown。',
-  '孩子是 9 岁男孩，家长希望在晚饭时用轻松、平等、崇拜的态度听孩子分享今天看的内容（费曼学习法），增强他的自信和表达欲，帮他远离短视频。',
+  '家长希望在晚饭时用轻松、平等、欣赏的态度听孩子分享今天看的内容（费曼学习法），增强他的自信和表达欲，帮他远离短视频。',
   '根据今天看过的节目列表，生成 1-2 条具体的“餐桌聊天话题”和 1 句简短的今日观察总结。',
   '输出格式：{"dinnerTopics":[{"title":"话题标题","prompt":"家长可以这样开口问..."}],"summary":"..."}'
 ].join('\n');
 
 function parseJsonLoose(text) {
-  const raw = String(text || '').trim();
+  let raw = String(text || '').trim();
+  raw = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  raw = raw.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
   const start = raw.indexOf('{');
   const end = raw.lastIndexOf('}');
   if (start < 0 || end <= start) return null;
@@ -72,17 +74,19 @@ class GrowthService {
     this.inflight = new Map();
   }
 
-  async getOrCreateChallenge(item) {
+  async getOrCreateChallenge(item, profileId = 'default') {
     if (!item || !item.id) return null;
-    const cached = this.db.getChallenge(item.id);
-    if (cached) return cached;
-    if (this.inflight.has(item.id)) return this.inflight.get(item.id);
-    const task = this._generateChallenge(item).finally(() => this.inflight.delete(item.id));
-    this.inflight.set(item.id, task);
+    const pid = String(profileId || 'default');
+    const cached = this.db.getChallenge(item.id, pid);
+    if (cached && cached.profileId === pid) return cached;
+    const key = `${pid}:${item.id}`;
+    if (this.inflight.has(key)) return this.inflight.get(key);
+    const task = this._generateChallenge(item, pid).finally(() => this.inflight.delete(key));
+    this.inflight.set(key, task);
     return task;
   }
 
-  async _generateChallenge(item) {
+  async _generateChallenge(item, profileId = 'default') {
     const info = this.catalog.describe(item);
     const mediaText = this.db.getMediaText(item.id);
     let generated = null;
@@ -116,18 +120,19 @@ class GrowthService {
       } catch {}
     }
     const finalChallenge = generated || fallbackChallenge(item, info.topic, this.catalog.cleanTitle);
-    return this.db.saveChallenge(item.id, finalChallenge);
+    return this.db.saveChallenge(item.id, finalChallenge, profileId);
   }
 
   answerChallenge({ profileId, item, selectedIndex }) {
-    const challenge = this.db.getChallenge(item.id);
+    const pid = String(profileId || 'default');
+    const challenge = this.db.getChallenge(item.id, pid);
     if (!challenge) return null;
     const correct = Number(selectedIndex) === Number(challenge.answerIndex);
-    const updated = this.db.recordChallengeAnswer(item.id, correct);
+    const updated = this.db.recordChallengeAnswer(item.id, correct, pid);
     const info = this.catalog.describe(item);
     const points = correct ? 2 : 1;
     const awarded = this.db.awardLedgerOnce({
-      profileId,
+      profileId: pid,
       kind: 'challenge',
       topic: info.topic || '更多发现',
       itemId: item.id,
@@ -140,7 +145,7 @@ class GrowthService {
       challenge: updated,
       correct,
       starsAwarded: awarded ? points : 0,
-      passport: this.db.getPassport(profileId)
+      passport: this.db.getPassport(pid)
     };
   }
 
@@ -179,24 +184,38 @@ class GrowthService {
     return this.db.getPassport(profileId);
   }
 
-  recordRewardTicket({ profileId, label, minutes }) {
+  recordRewardTicket({ profileId, label, points = 2 }) {
+    const stars = Math.max(1, Math.min(20, Math.round(Number(points) || 2)));
     this.db.addLedgerEntry({
       profileId,
       kind: 'reward_ticket',
       topic: '好习惯奖励',
-      points: 1,
-      label: `${label}（+${minutes} 分钟放映券）`
+      points: stars,
+      label: `${label}（+${stars} 颗探索星）`
     });
     return this.db.getPassport(profileId);
   }
 
   async getOrCreateDailyDigest({ date, profileId, watchedItems }) {
+    const list = Array.isArray(watchedItems) ? watchedItems : [];
     const cached = this.db.getDailyDigest(date, profileId);
-    if (cached && cached.dinnerTopics.length && (!watchedItems.length || cached.createdAt > Date.now() - 30 * 60000)) {
+    const cachedWasEmpty = cached && String(cached.summaryText || '').includes('今天还没有观看记录');
+    if (cached && cached.dinnerTopics.length && !(list.length > 0 && cachedWasEmpty)
+        && (!list.length || cached.createdAt > Date.now() - 30 * 60000)) {
       return cached;
     }
+    if (!list.length) {
+      const empty = fallbackDigest([]);
+      return {
+        date,
+        profileId,
+        dinnerTopics: empty.dinnerTopics,
+        summaryText: empty.summary,
+        createdAt: Date.now()
+      };
+    }
     let result = null;
-    if (watchedItems.length && this.smart && typeof this.smart.chat === 'function') {
+    if (this.smart && typeof this.smart.chat === 'function') {
       try {
         const res = await this.smart.chat('fast', [
           { role: 'system', content: DINNER_SYSTEM },
@@ -204,7 +223,7 @@ class GrowthService {
             role: 'user',
             content: JSON.stringify({
               date,
-              watched: watchedItems.slice(0, 6).map(i => ({
+              watched: list.slice(0, 6).map(i => ({
                 title: i.title,
                 topic: i.topic,
                 minutes: Math.max(1, Math.round((i.ms || 0) / 60000))
@@ -224,9 +243,9 @@ class GrowthService {
         }
       } catch {}
     }
-    const finalDigest = result || fallbackDigest(watchedItems);
+    const finalDigest = result || fallbackDigest(list);
     return this.db.saveDailyDigest(date, profileId, finalDigest.dinnerTopics, finalDigest.summary);
   }
 }
 
-module.exports = { GrowthService };
+module.exports = { GrowthService, parseJsonLoose };

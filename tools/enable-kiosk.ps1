@@ -1,6 +1,6 @@
 param(
     [string]$Serial = '192.168.2.16:5555',
-    [string]$Adb = $(if ($env:ANDROID_HOME) { Join-Path $env:ANDROID_HOME 'platform-tools/adb.exe' } else { 'adb' }),
+    [string]$Adb = '',
     [string]$Package = 'com.familytv.player',
     [string]$ActivityClass = 'com.familytv.player.PlayerActivity',
     [string]$ServiceClass = 'com.familytv.player.KioskAccessibilityService',
@@ -8,8 +8,28 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not (Test-Path -LiteralPath $Adb)) {
-    throw "adb not found: $Adb"
+
+if (-not $Adb) {
+    $sdkRoot = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { '' }
+    if ($sdkRoot -and (Test-Path -LiteralPath (Join-Path $sdkRoot 'platform-tools/adb.exe'))) {
+        $Adb = Join-Path $sdkRoot 'platform-tools/adb.exe'
+    } else {
+        $cmd = Get-Command adb -ErrorAction SilentlyContinue
+        if ($cmd) {
+            $Adb = $cmd.Source
+        } elseif (Test-Path -LiteralPath 'D:\android_sdk\platform-tools\adb.exe') {
+            $Adb = 'D:\android_sdk\platform-tools\adb.exe'
+        } else {
+            throw 'adb not found. Set ANDROID_HOME, add platform-tools to PATH, or pass -Adb.'
+        }
+    }
+} elseif (-not (Test-Path -LiteralPath $Adb)) {
+    $cmd = Get-Command $Adb -ErrorAction SilentlyContinue
+    if ($cmd) {
+        $Adb = $cmd.Source
+    } else {
+        throw "adb not found: $Adb"
+    }
 }
 
 function Invoke-Adb {

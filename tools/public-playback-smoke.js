@@ -40,6 +40,7 @@ async function sourcesAndCache(dir) {
   assert.ok(!fs.existsSync(path.join(dir,first+'.f137.mp4.part')));
   assert.ok(fs.existsSync(path.join(dir,second+'.mp4')));
   assert.ok(fs.existsSync(path.join(dir,'family.mp4')));
+  await service.close();
 }
 
 async function main(tmp) {
@@ -73,7 +74,8 @@ async function main(tmp) {
   const admin={'x-admin-token':token};
   const tv={'x-device-id':'test-tv-01','x-device-key':crypto.randomUUID()};
   const child=spawn(process.execPath,[path.resolve(__dirname,'../server/server.js')],{
-    stdio:'inherit',env:{...process.env,PORT:port,ADMIN_TOKEN:token,PUBLIC_MODE:'1',
+    stdio:'inherit',env:{...process.env,NO_DOTENV:'1',PORT:port,ADMIN_TOKEN:token,PUBLIC_MODE:'1',
+      ALLOW_PRIVATE_MEDIA_URLS:'1',
       DATA_DIR:data,CACHE_DIR:cache,MEDIA_DIR:media,CHROME_PROFILE_DIR:path.join(tmp,'chrome')}});
   async function api(route,headers={},body,status=200) {
     const response=await fetch(`http://127.0.0.1:${port}/api/${route}`,{

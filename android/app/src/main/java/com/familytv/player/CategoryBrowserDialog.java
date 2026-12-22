@@ -11,6 +11,7 @@ import android.text.TextUtils;
 import android.text.format.DateUtils;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -41,7 +42,7 @@ final class CategoryBrowserDialog {
         void loadCover(ImageView view, ServerApi.PlaylistItem item);
         boolean isCached(String id);
         void onSelect(ServerApi.PlaylistItem item);
-        void onLongPress(ServerApi.PlaylistItem item);
+        void onLongPress(ServerApi.PlaylistItem item, Runnable notifyChanged);
     }
 
     interface GroupCallbacks {
@@ -105,26 +106,65 @@ final class CategoryBrowserDialog {
         String summary = cachedTotal > 0
             ? "已缓存 " + cachedTotal + " 个可本地秒播 · 长按卡片可收藏或跳过"
             : "点击观看 · 闲时自动缓存到本地秒播 · 长按卡片可收藏";
-        TextView subView = text(context, summary, 12, cachedTotal > 0 ? MINT : TEXT_MUTED, false);
+        TextView subView = text(context, summary, 13, cachedTotal > 0 ? MINT : TEXT_MUTED, false);
         subView.setPadding(0, dp(context, 2), 0, 0);
         titleBox.addView(subView);
         header.addView(titleBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final AlertDialog[] holder = new AlertDialog[1];
         TextView closeBtn = pillButton(context, "返回", false);
+        final int closeBtnId = View.generateViewId();
+        closeBtn.setId(closeBtnId);
         closeBtn.setOnClickListener(v -> {
             if (holder[0] != null) holder[0].dismiss();
         });
         header.addView(closeBtn, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, 34)));
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, 36)));
         root.addView(header, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         final List<ServerApi.PlaylistItem> visible = new ArrayList<>(allItems);
         final ItemAdapter adapter = new ItemAdapter(context, visible, thumbH, channelMode, episodesMode, callbacks);
 
+        final GridView grid = new GridView(context);
+        final int gridId = View.generateViewId();
+        grid.setId(gridId);
+
+        final TextView emptyView = text(context, "当前筛选下暂无节目", 16, TEXT_MUTED, false);
+        emptyView.setSingleLine(false);
+        emptyView.setGravity(Gravity.CENTER);
+        emptyView.setVisibility(visible.isEmpty() ? View.VISIBLE : View.GONE);
+
+        final TextView[] tabs = (!episodesMode && allItems.size() > 3) ? new TextView[3] : null;
+        final int[] activeFilterMode = {0};
+
+        final Runnable refreshView = () -> {
+            visible.clear();
+            int currentCached = 0;
+            int currentUnwatched = 0;
+            for (ServerApi.PlaylistItem item : allItems) {
+                boolean isCached = callbacks.isCached(item.id);
+                if (isCached) currentCached++;
+                if (!item.played) currentUnwatched++;
+                if (activeFilterMode[0] == 0) visible.add(item);
+                else if (activeFilterMode[0] == 1 && isCached) visible.add(item);
+                else if (activeFilterMode[0] == 2 && !item.played) visible.add(item);
+            }
+            if (tabs != null) {
+                tabs[0].setText("全部 (" + allItems.size() + ")");
+                tabs[1].setText("秒播已缓存 (" + currentCached + ")");
+                tabs[2].setText("未观看 (" + currentUnwatched + ")");
+                for (int t = 0; t < tabs.length; t++) {
+                    stylePill(context, tabs[t], t == activeFilterMode[0]);
+                }
+            }
+            adapter.notifyDataSetChanged();
+            emptyView.setVisibility(visible.isEmpty() ? View.VISIBLE : View.GONE);
+            grid.setVisibility(visible.isEmpty() ? View.GONE : View.VISIBLE);
+        };
+
         // Filter bar (when useful)
-        if (!episodesMode && allItems.size() > 3) {
+        if (tabs != null) {
             LinearLayout filters = new LinearLayout(context);
             filters.setOrientation(LinearLayout.HORIZONTAL);
             filters.setGravity(Gravity.CENTER_VERTICAL);
@@ -133,7 +173,6 @@ final class CategoryBrowserDialog {
             filterLp.topMargin = dp(context, 10);
             filterLp.bottomMargin = dp(context, 4);
 
-            final TextView[] tabs = new TextView[3];
             String[] names = {
                 "全部 (" + allItems.size() + ")",
                 "秒播已缓存 (" + cachedTotal + ")",
@@ -142,28 +181,30 @@ final class CategoryBrowserDialog {
             for (int i = 0; i < 3; i++) {
                 final int mode = i;
                 TextView chip = pillButton(context, names[i], i == 0);
+                chip.setId(View.generateViewId());
+                chip.setNextFocusUpId(closeBtnId);
+                chip.setNextFocusDownId(gridId);
                 tabs[i] = chip;
                 chip.setOnClickListener(v -> {
-                    visible.clear();
-                    for (ServerApi.PlaylistItem item : allItems) {
-                        if (mode == 0) visible.add(item);
-                        else if (mode == 1 && callbacks.isCached(item.id)) visible.add(item);
-                        else if (mode == 2 && !item.played) visible.add(item);
-                    }
-                    for (int t = 0; t < tabs.length; t++) {
-                        stylePill(context, tabs[t], t == mode);
-                    }
-                    adapter.notifyDataSetChanged();
+                    activeFilterMode[0] = mode;
+                    refreshView.run();
                 });
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, 32));
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, 34));
                 if (i > 0) lp.leftMargin = dp(context, 8);
                 filters.addView(chip, lp);
             }
+            tabs[tabs.length - 1].setNextFocusRightId(closeBtnId);
+            closeBtn.setNextFocusDownId(tabs[0].getId());
+            closeBtn.setNextFocusLeftId(tabs[tabs.length - 1].getId());
+            grid.setNextFocusUpId(tabs[0].getId());
             root.addView(filters, filterLp);
+        } else {
+            closeBtn.setNextFocusDownId(gridId);
+            grid.setNextFocusUpId(closeBtnId);
         }
 
-        GridView grid = new GridView(context);
+        FrameLayout contentFrame = new FrameLayout(context);
         grid.setNumColumns(columns);
         grid.setHorizontalSpacing(spacing);
         grid.setVerticalSpacing(spacing);
@@ -173,6 +214,17 @@ final class CategoryBrowserDialog {
         grid.setSelector(createGridSelector(context));
         grid.setDrawSelectorOnTop(true);
         grid.setAdapter(adapter);
+        grid.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                int pos = grid.getSelectedItemPosition();
+                if (pos >= 0 && pos < columns) {
+                    View upTarget = tabs != null ? tabs[activeFilterMode[0]] : closeBtn;
+                    upTarget.requestFocus();
+                    return true;
+                }
+            }
+            return false;
+        });
         grid.setOnItemClickListener((parent, view, position, id) -> {
             if (position < 0 || position >= visible.size()) return;
             ServerApi.PlaylistItem chosen = visible.get(position);
@@ -181,13 +233,18 @@ final class CategoryBrowserDialog {
         });
         grid.setOnItemLongClickListener((parent, view, position, id) -> {
             if (position < 0 || position >= visible.size()) return false;
-            callbacks.onLongPress(visible.get(position));
+            callbacks.onLongPress(visible.get(position), refreshView);
             return true;
         });
-        LinearLayout.LayoutParams gridLp = new LinearLayout.LayoutParams(
+        contentFrame.addView(grid, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        contentFrame.addView(emptyView, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout.LayoutParams frameLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        gridLp.topMargin = dp(context, 6);
-        root.addView(grid, gridLp);
+        frameLp.topMargin = dp(context, 6);
+        root.addView(contentFrame, frameLp);
 
         AlertDialog dialog = new AlertDialog.Builder(context)
             .setView(root)
@@ -198,6 +255,10 @@ final class CategoryBrowserDialog {
             if (window != null) {
                 window.setBackgroundDrawable(new ColorDrawable(0x00000000));
                 window.setLayout(dialogW, dialogH);
+            }
+            if (visible.isEmpty()) {
+                closeBtn.requestFocus();
+                return;
             }
             if (selectedId != null) {
                 for (int i = 0; i < visible.size(); i++) {
@@ -238,7 +299,7 @@ final class CategoryBrowserDialog {
         titleBox.setOrientation(LinearLayout.VERTICAL);
         titleBox.addView(text(context, title + " · " + groups.size(), 18, TEXT_PRIMARY, true));
         if (subtitle != null && !subtitle.isEmpty()) {
-            TextView sub = text(context, subtitle, 12, TEXT_MUTED, false);
+            TextView sub = text(context, subtitle, 13, TEXT_MUTED, false);
             sub.setPadding(0, dp(context, 2), 0, 0);
             titleBox.addView(sub);
         }
@@ -246,15 +307,21 @@ final class CategoryBrowserDialog {
 
         final AlertDialog[] holder = new AlertDialog[1];
         TextView closeBtn = pillButton(context, "返回", false);
+        int closeBtnId = View.generateViewId();
+        closeBtn.setId(closeBtnId);
         closeBtn.setOnClickListener(v -> {
             if (holder[0] != null) holder[0].dismiss();
         });
         header.addView(closeBtn, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, 34)));
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, 36)));
         root.addView(header, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         GridView grid = new GridView(context);
+        int gridId = View.generateViewId();
+        grid.setId(gridId);
+        closeBtn.setNextFocusDownId(gridId);
+        grid.setNextFocusUpId(closeBtnId);
         grid.setNumColumns(columns);
         grid.setHorizontalSpacing(spacing);
         grid.setVerticalSpacing(spacing);
@@ -264,6 +331,16 @@ final class CategoryBrowserDialog {
         grid.setSelector(createGridSelector(context));
         grid.setDrawSelectorOnTop(true);
         grid.setAdapter(new GroupAdapter(context, groups, cardH, callbacks));
+        grid.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                int pos = grid.getSelectedItemPosition();
+                if (pos >= 0 && pos < columns) {
+                    closeBtn.requestFocus();
+                    return true;
+                }
+            }
+            return false;
+        });
         grid.setOnItemClickListener((parent, view, position, id) -> {
             if (position < 0 || position >= groups.size()) return;
             GroupEntry entry = groups.get(position);
@@ -285,7 +362,11 @@ final class CategoryBrowserDialog {
                 window.setBackgroundDrawable(new ColorDrawable(0x00000000));
                 window.setLayout(dialogW, dialogH);
             }
-            grid.requestFocus();
+            if (groups.isEmpty()) {
+                closeBtn.requestFocus();
+            } else {
+                grid.requestFocus();
+            }
         });
         return dialog;
     }
@@ -382,7 +463,7 @@ final class CategoryBrowserDialog {
                 card.addView(art, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, thumbH));
 
-                h.title = text(context, "", 13, TEXT_PRIMARY, true);
+                h.title = text(context, "", 14, TEXT_PRIMARY, true);
                 h.title.setSingleLine(false);
                 h.title.setMaxLines(2);
                 h.title.setMinLines(2);
@@ -391,7 +472,7 @@ final class CategoryBrowserDialog {
                 titleLp.topMargin = dp(context, 6);
                 card.addView(h.title, titleLp);
 
-                h.meta = text(context, "", 11, TEXT_MUTED, false);
+                h.meta = text(context, "", 13, TEXT_MUTED, false);
                 LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 metaLp.topMargin = dp(context, 3);
@@ -512,9 +593,9 @@ final class CategoryBrowserDialog {
                 LinearLayout info = new LinearLayout(context);
                 info.setOrientation(LinearLayout.VERTICAL);
                 info.setPadding(dp(context, 10), 0, dp(context, 10), dp(context, 8));
-                h.title = text(context, "", 15, TEXT_PRIMARY, true);
+                h.title = text(context, "", 16, TEXT_PRIMARY, true);
                 info.addView(h.title);
-                h.count = text(context, "", 12, GOLD, false);
+                h.count = text(context, "", 13, GOLD, false);
                 h.count.setPadding(0, dp(context, 2), 0, 0);
                 info.addView(h.count);
                 card.addView(info, new FrameLayout.LayoutParams(
@@ -547,10 +628,11 @@ final class CategoryBrowserDialog {
     }
 
     private static TextView pillButton(Context context, String label, boolean active) {
-        TextView view = text(context, label, 13, active ? BG_DIALOG : TEXT_PRIMARY, true);
+        TextView view = text(context, label, 14, active ? BG_DIALOG : TEXT_PRIMARY, true);
         view.setGravity(Gravity.CENTER);
         view.setPadding(dp(context, 14), 0, dp(context, 14), 0);
         view.setFocusable(true);
+        view.setFocusableInTouchMode(true);
         stylePill(context, view, active);
         return view;
     }
@@ -558,11 +640,11 @@ final class CategoryBrowserDialog {
     private static void stylePill(Context context, TextView view, boolean active) {
         StateListDrawable bg = new StateListDrawable();
         bg.addState(new int[]{android.R.attr.state_focused},
-            rounded(context, active ? GOLD : BG_CARD_FOCUS, 16, 2, GOLD));
+            rounded(context, active ? GOLD : BG_CARD_FOCUS, 17, 3, active ? 0xFFFFFFFF : GOLD));
         bg.addState(new int[]{android.R.attr.state_pressed},
-            rounded(context, active ? GOLD : BG_CARD_FOCUS, 16, 1, GOLD));
+            rounded(context, active ? GOLD : BG_CARD_FOCUS, 17, 2, GOLD));
         bg.addState(new int[0],
-            rounded(context, active ? GOLD : BG_PILL, 16, 1, active ? GOLD : 0x26FFFFFF));
+            rounded(context, active ? GOLD : BG_PILL, 17, 1, active ? GOLD : 0x26FFFFFF));
         view.setBackground(bg);
         view.setTextColor(active ? BG_DIALOG : TEXT_PRIMARY);
     }
@@ -580,7 +662,7 @@ final class CategoryBrowserDialog {
     }
 
     private static TextView badgeView(Context context, String label, int bgColor, int textColor) {
-        TextView view = text(context, label, 10, textColor, true);
+        TextView view = text(context, label, 12, textColor, true);
         view.setPadding(dp(context, 6), dp(context, 2), dp(context, 6), dp(context, 2));
         view.setBackground(rounded(context, bgColor, 5, 0, 0));
         return view;

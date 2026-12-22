@@ -91,8 +91,8 @@ async function main() {
     queue: document.querySelectorAll('#playlist .queue-item').length,
     subtitleButtons: document.querySelectorAll('#playlist [data-subtitle]').length,
     reportToday: document.querySelector('#reportToday').textContent.trim(),
-    goal: document.querySelector('#goalMinutes').value,
-    goalPause: document.querySelector('#goalPause').checked
+    autoPlayNext: document.querySelector('#playbackAutoPlayNext').checked,
+    postWatchQuiz: document.querySelector('#playbackPostWatchQuiz').checked
   }))()`);
   console.log('admin summary:', JSON.stringify(summary));
   console.log('admin errors:', JSON.stringify(admin.errors));
@@ -125,14 +125,14 @@ async function main() {
   }
 
   await admin.evaluate(`(() => {
-    document.querySelector('#goalMinutes').value = '30';
-    document.querySelector('#goalPause').checked = false;
-    document.querySelector('#saveGoalBtn').click();
+    document.querySelector('#playbackAutoPlayNext').checked = true;
+    document.querySelector('#playbackPostWatchQuiz').checked = true;
+    document.querySelector('#savePlaybackBtn').click();
   })()`);
   await sleep(700);
   const goalToast = await admin.evaluate(`document.querySelector('#toast').textContent.trim()`);
-  console.log('goal save:', goalToast);
-  if (!goalToast.includes('已保存')) throw new Error('goal save failed');
+  console.log('playback save:', goalToast);
+  if (!goalToast.includes('已保存')) throw new Error('playback save failed');
   await admin.screenshot('admin_final.png');
   if (admin.errors.length) throw new Error('admin console errors: ' + admin.errors.join(' | '));
   await admin.close();

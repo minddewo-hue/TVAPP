@@ -16,7 +16,7 @@
     <string name="download_waiting">正在准备视频</string>
     <string name="preparing">正在准备视频</string>
     <string name="queue_position">第 %1$d/%2$d 条</string>
-    <string name="controls">确认键 播放/暂停 · 左右键 快退/快进 · 上下键 上一条/下一条 · 菜单键 设置</string>
+    <string name="controls">确认键 播放/暂停 · 左右键 快退/快进 10 秒 · 上下键 呼出控制栏 · 返回键 选片 · 菜单键 设置</string>
     <string name="next_up">下一个</string>
     <string name="next_up_in">下一个 · %1$d 秒后</string>
     <string name="next_up_smart">AI 推荐 · 下一个</string>
@@ -40,7 +40,7 @@
     <string name="watch_report">观看报告</string>
     <string name="report_loading">正在读取观看记录…</string>
     <string name="report_failed">观看报告读取失败</string>
-    <string name="report_summary">今日观看 %1$s · 目标 %2$d 分钟\n累计观看 %3$s</string>
+    <string name="report_summary">今日观看 %1$s\n累计观看 %2$s</string>
     <string name="report_week_total">近 7 天观看 %1$s</string>
     <string name="report_recent">最近观看</string>
     <string name="report_none">还没有观看记录</string>
@@ -48,9 +48,6 @@
     <string name="watch_hours_minutes">%1$d 小时 %2$d 分钟</string>
     <string name="watch_hours">%1$d 小时</string>
     <string name="watch_minutes">%1$d 分钟</string>
-    <string name="today_goal">今日 %1$d/%2$d 分钟</string>
-    <string name="daily_goal_reached">今日观看目标已达成 · %1$d 分钟</string>
-    <string name="daily_goal_pause">今日目标已达成，已自动暂停 · %1$d 分钟</string>
     <string name="schedule_blocked">现在不是观看时间\n%1$s 后再来看吧</string>
     <string name="schedule_bedtime">已经到睡觉时间啦\n明天再继续吧</string>
     <string name="schedule_advisory">现在不在观看时段，请注意休息</string>

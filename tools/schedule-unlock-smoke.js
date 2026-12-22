@@ -73,6 +73,8 @@ function stopServer(child) {
     env: {
       ...process.env,
       ...dirs,
+      NO_DOTENV: '1',
+      PUBLIC_MODE: '0',
       PORT: String(PORT),
       CHROME_PORT: String(PORT + 1),
       ADMIN_TOKEN: TOKEN

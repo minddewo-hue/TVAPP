@@ -2,8 +2,10 @@
 
 function allowance(config, watch, profile, child, date) {
   let todayMs = 0;
-  for (const [device, history] of Object.entries(watch)) {
-    if (profile(device) === child) todayMs += Number(history.days?.[date]?.ms) || 0;
+  for (const [device, history] of Object.entries(watch || {})) {
+    if (typeof profile === 'function' && profile(device) === child) {
+      todayMs += Number(history?.days?.[date]?.ms) || 0;
+    }
   }
   return {
     todayWatchMs: todayMs,

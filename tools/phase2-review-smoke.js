@@ -9,8 +9,8 @@ const catalog = require('../server/src/catalog');
 
 async function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'family-tv-phase2-'));
+  const smart = new SmartService({ dataDir: dir, cacheDir: dir });
   try {
-    const smart = new SmartService({ dataDir: dir, cacheDir: dir });
     await smart.load();
     const profile = defaultProfile();
 
@@ -102,6 +102,7 @@ async function main() {
 
     console.log('phase2-review-smoke: ok');
   } finally {
+    await smart.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }

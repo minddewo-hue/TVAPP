@@ -5,6 +5,25 @@
   const nativeFetch = window.fetch.bind(window);
   let overlay = null;
 
+  const BASE_PREFIX = (window.location.pathname === '/tv' || window.location.pathname.startsWith('/tv/'))
+    ? '/tv'
+    : '';
+
+  function withBasePrefix(url) {
+    if (!BASE_PREFIX || typeof url !== 'string') return url;
+    if (url.startsWith('/') && !url.startsWith('//') && url !== BASE_PREFIX && !url.startsWith(BASE_PREFIX + '/')) {
+      return BASE_PREFIX + url;
+    }
+    return url;
+  }
+
+  function stripBasePrefix(url) {
+    if (BASE_PREFIX && typeof url === 'string' && url.startsWith(BASE_PREFIX + '/')) {
+      return url.slice(BASE_PREFIX.length);
+    }
+    return url;
+  }
+
   function readToken() {
     try {
       return localStorage.getItem(TOKEN_KEY) || '';
@@ -19,6 +38,21 @@
       else localStorage.removeItem(TOKEN_KEY);
     } catch {}
   }
+
+  async function logoutSession() {
+    writeToken('');
+    try {
+      await nativeFetch(withBasePrefix('/api/auth/logout'), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+    } catch {}
+    window.location.reload();
+  }
+
+  window.familyTvLogout = logoutSession;
 
   function ensureOverlay() {
     if (overlay) return overlay;
@@ -101,6 +135,7 @@
         font-weight: 700;
         cursor: pointer;
       }
+      .auth-card button:disabled { opacity: 0.6; cursor: wait; }
       .auth-card button:hover { filter: brightness(1.05); }
       .auth-error {
         min-height: 20px;
@@ -137,15 +172,15 @@
       <form class="auth-card" autocomplete="on">
         <p class="auth-kicker">FAMILY TV / ADMIN</p>
         <h1>管理员登录</h1>
-        <p>输入服务端 ADMIN_TOKEN 进入后台。口令只保存在当前浏览器本地。</p>
+        <p>输入服务端 ADMIN_TOKEN 进入后台。验证通过后将以安全 HttpOnly 会话保存登录状态。</p>
         <label for="authTokenInput">管理口令</label>
         <input id="authTokenInput" type="password" autocomplete="current-password"
           placeholder="ADMIN_TOKEN" spellcheck="false">
-        <button type="submit">进入后台</button>
+        <button type="submit" data-auth-submit>进入后台</button>
         <p class="auth-error" data-auth-error></p>
         <div class="auth-foot">
           <span>家庭放映室 · 后台保护</span>
-          <button type="button" data-auth-clear>清除本机口令</button>
+          <button type="button" data-auth-clear>退出并清除会话</button>
         </div>
       </form>
     `;
@@ -153,8 +188,9 @@
 
     const form = overlay.querySelector('form');
     const input = overlay.querySelector('#authTokenInput');
+    const submitBtn = overlay.querySelector('[data-auth-submit]');
     const error = overlay.querySelector('[data-auth-error]');
-    form.addEventListener('submit', event => {
+    form.addEventListener('submit', async event => {
       event.preventDefault();
       const value = input.value.trim();
       if (!value) {
@@ -162,12 +198,35 @@
         input.focus();
         return;
       }
-      writeToken(value);
-      window.location.reload();
+      submitBtn.disabled = true;
+      error.textContent = '';
+      try {
+        const res = await nativeFetch(withBasePrefix('/api/auth/login'), {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: value })
+        });
+        let data = {};
+        try { data = await res.json(); } catch {}
+        if (!res.ok) {
+          writeToken('');
+          error.textContent = data.message || '管理口令不正确';
+          input.select();
+          input.focus();
+          return;
+        }
+        writeToken('');
+        hideLogin();
+        window.location.reload();
+      } catch {
+        error.textContent = '无法连接服务器，请稍后重试';
+      } finally {
+        submitBtn.disabled = false;
+      }
     });
     overlay.querySelector('[data-auth-clear]').addEventListener('click', () => {
-      writeToken('');
-      window.location.reload();
+      logoutSession();
     });
     return overlay;
   }
@@ -175,10 +234,8 @@
   function showLogin(message) {
     ensureOverlay();
     if (!overlay) return;
-    if (message) {
-      const error = overlay.querySelector('[data-auth-error]');
-      if (error) error.textContent = message;
-    }
+    const error = overlay.querySelector('[data-auth-error]');
+    if (error && message !== undefined) error.textContent = message;
     overlay.hidden = false;
     const input = overlay.querySelector('#authTokenInput');
     if (input) {
@@ -189,25 +246,6 @@
 
   function hideLogin() {
     if (overlay) overlay.hidden = true;
-  }
-
-  const BASE_PREFIX = (window.location.pathname === '/tv' || window.location.pathname.startsWith('/tv/'))
-    ? '/tv'
-    : '';
-
-  function withBasePrefix(url) {
-    if (!BASE_PREFIX || typeof url !== 'string') return url;
-    if (url.startsWith('/') && !url.startsWith('//') && url !== BASE_PREFIX && !url.startsWith(BASE_PREFIX + '/')) {
-      return BASE_PREFIX + url;
-    }
-    return url;
-  }
-
-  function stripBasePrefix(url) {
-    if (BASE_PREFIX && typeof url === 'string' && url.startsWith(BASE_PREFIX + '/')) {
-      return url.slice(BASE_PREFIX.length);
-    }
-    return url;
   }
 
   function requestUrl(input) {
@@ -235,18 +273,21 @@
   function withAdminToken(input, init) {
     const url = stripBasePrefix(requestUrl(input));
     const token = readToken();
-    if (!token || !url.startsWith('/api/')) {
+    if (!url.startsWith('/api/')) {
       return { input, init };
     }
     if (typeof Request !== 'undefined' && input instanceof Request) {
       const headers = new Headers(input.headers);
-      headers.set('X-Admin-Token', token);
-      return { input: new Request(input, { headers }), init };
+      if (token) headers.set('X-Admin-Token', token);
+      return { input: new Request(input, { headers, credentials: 'same-origin' }), init };
     }
     const options = init ? { ...init } : {};
-    const headers = new Headers(options.headers || {});
-    headers.set('X-Admin-Token', token);
-    options.headers = headers;
+    if (!options.credentials) options.credentials = 'same-origin';
+    if (token) {
+      const headers = new Headers(options.headers || {});
+      headers.set('X-Admin-Token', token);
+      options.headers = headers;
+    }
     return { input, init: options };
   }
 
@@ -255,10 +296,8 @@
     const url = stripBasePrefix(requestUrl(targetInput));
     const wrapped = withAdminToken(targetInput, init);
     const response = await nativeFetch(wrapped.input, wrapped.init);
-    if (response.status === 401 && url.startsWith('/api/')) {
-      showLogin(readToken()
-        ? '登录已失效，请重新输入管理口令'
-        : '请输入管理口令');
+    if (response.status === 401 && url.startsWith('/api/') && url !== '/api/auth/login') {
+      showLogin('登录已失效或需要管理员口令');
     }
     return response;
   };
@@ -287,6 +326,7 @@
       const response = await window.fetch('/api/auth/status', { cache: 'no-store' });
       if (!response.ok) return;
       const data = await response.json();
+      window.__authStatus = data;
       if (data.required && !data.authenticated) showLogin('');
       else hideLogin();
     } catch {
